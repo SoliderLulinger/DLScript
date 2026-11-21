@@ -7,9 +7,11 @@ Abschnitte:
   3. TikTok-Cookies und Profil
   4. Download-Verlauf (nur Arbeitsspeicher)
   5. Downloads: TikTok (yt-dlp) und Cyberdrop/Turbo/Bunkr/Gelbooru (gallery-dl)
+  6. Rubrik 5: KI-Server (nur Verbindungstest) und Screenshots aus Videos (ffmpeg)
 
 Alle relativen Pfade gelten relativ zum Ordner, in dem diese Datei liegt.
-Es gibt keine KI-Funktionen: nichts wird an ein Modell oder einen Server gesendet.
+Es werden keine Bilder oder Medien an ein Modell oder einen Server gesendet; der Server wird bisher nur
+auf Erreichbarkeit geprüft (Modellliste).
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from io import BytesIO
 from pathlib import Path
 
 import requests
+import shutil
 import yt_dlp
 
 # ==========================================================================
@@ -45,7 +48,7 @@ def _read_version() -> str:
 
 
 VERSION = _read_version()  # steht in der Datei version.txt im Programmordner
-CORE_API = 10  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
+CORE_API = 12  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
 def _say(msg: str) -> None:
     """Konsolenausgabe, die auch bei exotischer Windows-Codepage nie abstürzt."""
     try:
@@ -63,7 +66,14 @@ UA = (
 )
 
 # Ordner früherer Versionen (Screenshots, Exporte): werden ausgeblendet, aber nie gelöscht
-HIDDEN_DIRS = {"screenshots_ai_checked", "ref2video_auswahl"}
+SHOTS_SUFFIX = "_Screenshots"  # Screenshot-Ordner (Punkt 5): <Ordnername>_Screenshots im Ordner der Videos
+HIDDEN_DIRS = {"screenshots_ai_checked", "ref2video_auswahl", "screenshots_ai"}
+
+
+def is_hidden_dir(name: str) -> bool:
+    """Tool-Ordner, die nie als Material oder Zielordner angezeigt werden (auch <Ordner>_Screenshots)."""
+    return name in HIDDEN_DIRS or name.endswith(SHOTS_SUFFIX)
+
 MARKS_FILE = "markierungen.json"  # deine 👍 👎 ⭐ je Ordner (einzige Datei, die das Tool zu Medien anlegt)
 
 # Einstellungen früherer Versionen, die es nicht mehr gibt (werden beim Laden entfernt)
@@ -196,7 +206,7 @@ def person_of(path, root) -> str:
 
 def _is_extra(p: Path) -> bool:
     """Dateien, die das Tool selbst anlegt (Profilbild …), zählen nicht als Material."""
-    return p.stem.endswith("_profilbild") or bool(HIDDEN_DIRS & set(p.parts))
+    return p.stem.endswith("_profilbild") or any(is_hidden_dir(x) for x in p.parts)
 
 
 def list_media(folder, recursive: bool = False) -> list[Path]:
@@ -223,7 +233,7 @@ def expand_folders(folders, recursive: bool) -> list[Path]:
         out.append(f)
         if recursive:
             try:
-                out += [d for d in f.rglob("*") if d.is_dir() and not (HIDDEN_DIRS & set(d.parts))]
+                out += [d for d in f.rglob("*") if d.is_dir() and not any(is_hidden_dir(x) for x in d.parts)]
             except OSError:
                 pass
     return list(dict.fromkeys(out))
@@ -750,3 +760,141 @@ def download_account(username, out_root, cookie_cfg, limit, sleep, bar, status, 
     with yt_dlp.YoutubeDL(dl_opts) as ydl:
         ydl.download(urls)
     return total, state["done"], folder, state
+
+
+# ==========================================================================
+# 5. KI-Anbindung & Screenshots aus Videos
+# ==========================================================================
+AI_BACKENDS = {
+    "Ollama (lokal)": {"host": "http://localhost:11434", "key": False},
+    "LM Studio (lokal)": {"host": "http://localhost:1234", "key": False},
+    "API-Key (OpenAI-kompatibel)": {"host": "https://api.openai.com/v1", "key": True},
+}
+
+
+def ai_test_connection(backend: str, host: str, api_key: str = "") -> tuple[bool, str, list[str]]:
+    """Prüft, ob der Server antwortet, und listet die verfügbaren Modelle. Es werden keine Bilder
+    oder Medien gesendet. Rückgabe: (ok, Meldung, Modellnamen)."""
+    host = (host or "").strip().rstrip("/")
+    if not host:
+        return False, "Bitte eine Adresse eintragen.", []
+    headers = {}
+    if backend == "Ollama (lokal)":
+        url = host + "/api/tags"
+    elif backend == "LM Studio (lokal)":
+        url = host + ("/models" if host.endswith("/v1") else "/v1/models")
+    else:
+        url = host + "/models"
+        if not api_key.strip():
+            return False, "Bitte einen API-Key eintragen.", []
+        headers["Authorization"] = f"Bearer {api_key.strip()}"
+    try:
+        r = requests.get(url, headers=headers, timeout=8)
+    except requests.RequestException as e:
+        return False, f"Keine Verbindung zu {host}: {e.__class__.__name__}", []
+    if r.status_code in (401, 403):
+        return False, "Der Server lehnt den Zugang ab (API-Key falsch?).", []
+    if r.status_code != 200:
+        return False, f"Unerwartete Antwort vom Server (HTTP {r.status_code}).", []
+    try:
+        data = r.json()
+        if backend == "Ollama (lokal)":
+            names = [m.get("name", "") for m in data.get("models", [])]
+        else:
+            names = [m.get("id", "") for m in data.get("data", [])]
+    except (ValueError, AttributeError):
+        return False, "Die Antwort des Servers war nicht lesbar.", []
+    names = sorted(n for n in names if n)
+    return True, f"Verbunden. {len(names)} Modelle gefunden.", names
+
+
+def find_ffmpeg() -> str | None:
+    """ffmpeg aus dem PATH, sonst die mitgelieferte Version aus dem Paket imageio-ffmpeg."""
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def video_duration(video, ffmpeg: str | None = None) -> float:
+    """Länge des Videos in Sekunden (0.0, wenn sie nicht ermittelt werden kann)."""
+    ffmpeg = ffmpeg or find_ffmpeg()
+    if not ffmpeg:
+        return 0.0
+    try:
+        r = subprocess.run([ffmpeg, "-hide_banner", "-i", str(video)], capture_output=True,
+                           text=True, errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return 0.0
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", r.stderr or "")
+    return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else 0.0
+
+
+def shot_times(duration: float, n: int) -> list[float]:
+    """n Zeitpunkte, gleichmäßig über die Videolänge verteilt (Abstand = Länge / n). Jeder Zeitpunkt
+    liegt in der Mitte seines Abschnitts, damit nie das allererste oder letzte (oft schwarze) Bild
+    genommen wird. Beispiel: 20 s und n=10 -> 1, 3, 5 … 19 s (alle 2 s)."""
+    n = max(1, int(n))
+    step = duration / n
+    return [round((i + 0.5) * step, 3) for i in range(n)]
+
+
+def shots_folder(video) -> Path:
+    """Screenshot-Ordner eines Videos: <Ordner des Videos>/<Ordnername>_Screenshots."""
+    folder = Path(video).resolve().parent
+    return folder / f"{folder.name}{SHOTS_SUFFIX}"
+
+
+def _shot_re(video):
+    return re.compile(rf"^{re.escape(Path(video).stem)}_(\d{{2,3}})\.jpg$", re.IGNORECASE)
+
+
+def list_shots(video) -> list[Path]:
+    """Vorhandene Screenshots dieses Videos (<Videoname>_01.jpg, _02.jpg …), sortiert."""
+    rx = _shot_re(video)
+    try:
+        return sorted(p for p in shots_folder(video).iterdir() if p.is_file() and rx.match(p.name))
+    except OSError:
+        return []
+
+
+def extract_screenshots(video, n: int, overwrite: bool = False) -> list[Path]:
+    """Extrahiert n gleichmäßig verteilte Screenshots (Originalgröße, JPG) nach
+    <Ordner des Videos>/<Ordnername>_Screenshots/<Videoname>_01.jpg … (alle Videos eines Ordners liegen flach
+    im selben Screenshot-Ordner). Sind schon genau n Screenshots vorhanden, werden sie übersprungen (außer
+    overwrite). Rückgabe: die Dateien. Fehler (kein ffmpeg, unlesbares Video) kommen als RuntimeError."""
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg nicht gefunden (Paket imageio-ffmpeg installieren oder ffmpeg einrichten).")
+    n = max(1, int(n))
+    out_dir = shots_folder(video)
+    stem = Path(video).stem
+    wanted = [out_dir / f"{stem}_{i:02d}.jpg" for i in range(1, n + 1)]
+    existing = list_shots(video)
+    if not overwrite and existing == sorted(wanted) and all(f.stat().st_size > 0 for f in wanted):
+        return wanted
+    duration = video_duration(video, ffmpeg)
+    if duration <= 0:
+        raise RuntimeError("Videolänge nicht lesbar (Datei beschädigt?).")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for old_file in existing:  # Reste einer früheren Anzahl entfernen (nur die Screenshots dieses Videos)
+        try:
+            old_file.unlink()
+        except OSError:
+            pass
+    made: list[Path] = []
+    for dest, t in zip(wanted, shot_times(duration, n)):
+        cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{t:.3f}", "-i", str(video),
+               "-frames:v", "1", "-q:v", "2", str(dest)]
+        try:
+            subprocess.run(cmd, capture_output=True, timeout=120, check=True)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise RuntimeError(f"Screenshot bei {t:.1f} s fehlgeschlagen: {e.__class__.__name__}") from e
+        if not dest.is_file():
+            raise RuntimeError(f"Screenshot bei {t:.1f} s wurde nicht erzeugt.")
+        made.append(dest)
+    return made

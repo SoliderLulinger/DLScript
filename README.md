@@ -1,11 +1,12 @@
-# TikTok Downloader (Version 1.0-beta)
+# TikTok Downloader (Version 1.1-beta)
 
 Lädt Videos von TikTok-Accounts (yt-dlp) sowie Alben und Suchen von Cyberdrop, Turbo, Bunkr
 und Gelbooru (gallery-dl) herunter, zeigt sie in einer Galerie und lässt dich sie selbst mit
 👍 (gut), 👎 (schlecht) und ⭐ (Favorit) markieren, filtern und sortieren.
 
-**Es gibt keine KI-Funktionen.** Nichts wird an ein Modell oder einen Server gesendet, es gibt
-keine automatische Bewertung, keine Screenshots, keinen Chat und keine Prompts.
+**KI:** In Rubrik 5 lässt sich ein KI-Server (Ollama, LM Studio oder API-Key) einbinden und testen.
+Bisher wird nichts an ein Modell gesendet: keine automatische Bewertung, kein Chat, keine Prompts.
+Rubrik 5 extrahiert außerdem Screenshots aus Videos.
 
 ## Schnellstart
 
@@ -36,6 +37,7 @@ tiktok-tool/
     └── <username>/
         ├── <username>_<datum>_<id>.mp4
         ├── <username>_beschreibung.txt, <username>_profilbild.jpg
+        ├── <username>_Screenshots/    Screenshots aus Rubrik 5 (<Videoname>_01.jpg …)
         └── markierungen.json      deine 👍 👎 ⭐ (nur wenn du etwas markiert hast)
 ```
 
@@ -54,6 +56,12 @@ der App ändern. Das Tool legt keine Protokoll- oder Log-Dateien an.
    Eigenschaft (⭐, 👍, 👎, ohne 👎) und sortierst, z. B. Favoriten zuerst.
 4. **Download-Verlauf:** Liste der Downloads seit dem Start (nur im Arbeitsspeicher). "Nur Neues
    nachladen" wiederholt einen Download.
+
+5. **KI-Server & Screenshots:** Anbindung (Ollama / LM Studio / API-Key) wählen, Adresse eintragen, "Verbindung
+   testen". Darunter die Anzahl Screenshots n festlegen, in der Galerie unter den Videos "📸 Screenshots" anhaken
+   (oder "Alle angezeigten / Alle geladenen") und "Screenshots extrahieren" klicken. Pro Video entstehen n Bilder
+   in gleichem zeitlichem Abstand (20-s-Video, n=10: alle 2 s) in `<Ordnername>_Screenshots/` im Ordner des Videos,
+   benannt `<Videoname>_01.jpg` …
 
 Die Regler "Breite der linken Spalte" und "Höhe der Galerie" werden gespeichert. Videos laden und
 spielen nur, solange sie im sichtbaren Bereich sind.

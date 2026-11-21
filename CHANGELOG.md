@@ -1,5 +1,18 @@
 # Änderungsprotokoll
 
+## 1.1-beta (2026-11-21)
+- **Neue Rubrik 5 · KI-Server & Screenshots.**
+  - KI-Server einbinden: lokaler Ollama, lokaler LM Studio oder ein Dienst mit API-Key (OpenAI-kompatibel, Adresse frei
+    wählbar). "Verbindung testen" listet die Modelle; Auswahl und Adresse werden gespeichert (der API-Key im Klartext in
+    `settings.json`). Es werden noch keine Bilder an ein Modell gesendet.
+  - Screenshots aus Videos: Unter jedem Video in der Galerie gibt es den Haken "📸 Screenshots" (zusätzlich "Alle
+    angezeigten", "Alle geladenen", "Keine"). Pro Video werden n Bilder gleichmäßig über die Länge verteilt (Beispiel:
+    n=10 bei 20 s = alle 2 s, jeweils in der Mitte ihres Abschnitts).
+  - Ablage: im Ordner jedes Videos in `<Ordnername>_Screenshots/`, flach als `<Videoname>_01.jpg`, `_02.jpg` …
+    Schon vorhandene Screenshots mit gleicher Anzahl werden übersprungen (oder mit Haken neu erzeugt).
+  - `<Ordnername>_Screenshots` wird in der Ordnerliste und bei "Auch Unterordner" ausgeblendet.
+- Neues Paket `imageio-ffmpeg` (liefert ffmpeg, falls es nicht im PATH liegt).
+
 ## 1.0-beta (2026-11-17)
 - **Alle KI-Funktionen entfernt:** KI-Server und Modelle, automatische Bewertung (I2V, Ref2Video, Ganzkörper,
   Bewegung, Identität), Tags, Screenshots, Ref2Video-Prompt und Ideen, Aussehens-Zusammenfassung, Chat über die

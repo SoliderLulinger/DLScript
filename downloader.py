@@ -4,7 +4,7 @@ TikTok Downloader – Oberfläche (Streamlit)
 Die gesamte Logik steckt in tt_core.py (liegt im selben Ordner).
 
 Aufbau (alle Rubriken sind einklappbar):
-  Links:  1 Download · 2 TikTok-Cookies · 3 Medien laden · 4 Download-Verlauf
+  Links:  1 Download · 2 TikTok-Cookies · 3 Medien laden · 4 Download-Verlauf · 5 KI-Server & Screenshots
   Rechts: Galerie der Videos und Bilder mit eigenen Markierungen (👍 👎 ⭐)
 
 Start:  python -m streamlit run downloader.py   (oder start_downloader.bat / .sh)
@@ -82,7 +82,7 @@ st.set_page_config(page_title=f"TikTok Downloader v{core.VERSION}", layout="wide
 # Nach einem Update im laufenden Betrieb lädt Streamlit nur diese Datei neu, nicht tt_core.py.
 # Dann passen Versionen nicht zusammen -> klare Anweisung statt Fehlermeldung.
 _disk_version = core._read_version() if hasattr(core, "_read_version") else core.VERSION
-if getattr(core, "CORE_API", 0) < 10:
+if getattr(core, "CORE_API", 0) < 12:
     st.error("⚠️ Die Datei **tt_core.py** ist älter als **downloader.py** – das Update wurde nicht vollständig "
              f"eingespielt. Geladen wurde: `{getattr(core, '__file__', '?')}`. Bitte das Programm schließen und "
              "`tt_core.py` aus dem aktuellen Update bzw. Komplettpaket in genau diesen Ordner kopieren "
@@ -280,6 +280,34 @@ def manual_cb(path: str, action: str):
         _toast("Markierung konnte nicht gespeichert werden (Ordner schreibgeschützt?).", "⚠️")
 
 
+def toggle_shot_sel(path: str):
+    """Haken unter einem Video gesetzt/entfernt."""
+    sel = list(st.session_state.shot_sel)
+    if st.session_state.get(f"shotsel::{path}"):
+        if path not in sel:
+            sel.append(path)
+    elif path in sel:
+        sel.remove(path)
+    st.session_state.shot_sel = sel
+
+
+def shot_select_cb(mode: str):
+    """'Alle angezeigten' / 'Alle geladenen' Videos wählen oder 'Keine'."""
+    if mode == "none":
+        st.session_state.shot_sel = []
+        return
+    shown = st.session_state.get("media_shown")
+    src = st.session_state.media_list if (mode == "all" or shown is None) else shown
+    vids = [p for p in src if core.media_kind(p) == "video"]
+    st.session_state.shot_sel = list(dict.fromkeys(list(st.session_state.shot_sel) + vids))
+
+
+def ai_test_cb(backend: str, host: str, key: str):
+    ok, msg, names = core.ai_test_connection(backend, host, key)
+    st.session_state.ai_models = names
+    st.session_state.ai_test_msg = (ok, msg)
+
+
 class Gallery:
     def __init__(self, container, cols: int, record: bool = True, marks: bool = False):
         self.container, self.grid, self.record, self.marks = container, cols, record, marks
@@ -302,6 +330,11 @@ class Gallery:
                 show_video(path, f"{uid}::video")
             if self.marks:  # während eines Downloads keine Knöpfe (ein Klick würde ihn abbrechen)
                 self._manual_buttons(core.find_label(path, self._cache) or {}, path)
+                if core.media_kind(path) == "video":
+                    _k = f"shotsel::{path}"
+                    st.session_state[_k] = path in st.session_state.shot_sel
+                    st.checkbox("📸 Screenshots", key=_k, on_change=toggle_shot_sel, args=(path,),
+                                help="Video für '5 · KI-Server & Screenshots' auswählen.")
             name = Path(path).name
             st.caption(name if len(name) <= 38 else name[:35] + "…")
         self.count += 1
@@ -325,6 +358,8 @@ st.session_state.setdefault("media_list", [])      # das geladene Material (Pfad
 st.session_state.setdefault("media_src", [])       # Ordner, aus denen geladen wurde
 st.session_state.setdefault("media_marked_only", False)
 st.session_state.setdefault("incl_sub", False)
+st.session_state.setdefault("shot_sel", [])         # für Screenshots angehakte Videos (Pfade)
+st.session_state.setdefault("ai_models", [])        # Ergebnis des letzten Verbindungstests
 
 
 def refresh_media():
@@ -408,14 +443,14 @@ def redo_cb(idx: int):
 def folder_tree(root: Path, with_pics: bool = False) -> list[tuple[Path, int]]:
     """Ordner unterhalb von root als Liste (Ordner, Tiefe); Tool-Ordner werden ausgeblendet.
     'pics'-Ordner nur mit with_pics (als eigener, anhakbarer Ordner)."""
-    hidden = set(core.HIDDEN_DIRS) | (set() if with_pics else {core.PICS_DIRNAME})
+    hidden = {core.PICS_DIRNAME} if not with_pics else set()
     out: list[tuple[Path, int]] = []
 
     def walk(folder: Path, depth: int):
         out.append((folder, depth))
         try:
             subs = sorted(p for p in folder.iterdir() if p.is_dir() and p.name not in hidden
-                          and not p.name.startswith("."))
+                          and not core.is_hidden_dir(p.name) and not p.name.startswith("."))
         except OSError:
             subs = []
         for sub in subs:
@@ -462,7 +497,7 @@ st.markdown(
     f"<div class='tt-head'><span class='tt-title'>TikTok Downloader</span>"
     f"<span class='tt-ver'>Version {core.VERSION}</span></div>"
     "<div class='tt-flow'><span>1 Quelle laden</span><span>3 Medien laden</span>"
-    "<span>👍 👎 ⭐ markieren</span><span>4 Verlauf</span></div>",
+    "<span>👍 👎 ⭐ markieren</span><span>4 Verlauf</span><span>5 Screenshots</span></div>",
     unsafe_allow_html=True)
 _s1, _s2, _ = st.columns([1, 1, 1])
 with _s1:
@@ -709,6 +744,76 @@ with col_left:
                        "(Max. Dateien, Pause). Schon vorhandene Dateien werden übersprungen.")
             _h2.button("🧹 Verlauf leeren", on_click=core.history_clear, use_container_width=True, key="hist_clear")
 
+    # ---- 5 KI-Server & Screenshots -----------------------------------------
+    shots_go = False
+    shot_videos: list[str] = []
+    with st.expander("5 · KI-Server & Screenshots", expanded=False):
+        st.markdown("**KI-Server**")
+        _bk = list(core.AI_BACKENDS)
+        _sb = SAVED.get("ai_backend", _bk[0])
+        ai_backend = st.selectbox(
+            "Anbindung", _bk, index=_bk.index(_sb) if _sb in _bk else 0, key="ai_backend_sel",
+            help="Lokaler Ollama- oder LM-Studio-Server, oder ein Dienst mit API-Key (OpenAI-kompatibel, "
+                 "Adresse frei änderbar).")
+        _bi = _bk.index(ai_backend)
+        _bcfg = core.AI_BACKENDS[ai_backend]
+        ai_host = st.text_input("Adresse", value=SAVED.get(f"ai_host_{_bi}", _bcfg["host"]),
+                                key=f"ai_host_in_{_bi}",
+                                help="Ollama: http://localhost:11434 · LM Studio: http://localhost:1234 · "
+                                     "API-Dienste: Basisadresse inkl. /v1")
+        ai_key = ""
+        if _bcfg["key"]:
+            ai_key = st.text_input("API-Key", value=SAVED.get("ai_key", ""), type="password", key="ai_key_in",
+                                   help="Wird im Klartext in settings.json gespeichert (wie der Gelbooru-Key).")
+        st.button("🔌 Verbindung testen", on_click=ai_test_cb, args=(ai_backend, ai_host, ai_key),
+                  key="ai_test_btn", use_container_width=True,
+                  help="Fragt nur die Modellliste ab. Es werden keine Bilder oder Medien gesendet.")
+        _tm = st.session_state.get("ai_test_msg")
+        if _tm:
+            (st.success if _tm[0] else st.error)(_tm[1])
+        _models = st.session_state.ai_models
+        _sm = SAVED.get("ai_model", "")
+        if _models:
+            ai_model = st.selectbox("Modell", _models, index=_models.index(_sm) if _sm in _models else 0,
+                                    key="ai_model_sel")
+        else:
+            ai_model = st.text_input("Modell (nach dem Verbindungstest wählbar)", value=_sm, key="ai_model_in")
+        persist(ai_backend=ai_backend, **{f"ai_host_{_bi}": ai_host.strip()}, ai_model=ai_model.strip(),
+                **({"ai_key": ai_key.strip()} if _bcfg["key"] else {}))
+        st.caption("Der Server wird bisher nur eingebunden und auf Erreichbarkeit geprüft; "
+                   "die Screenshots werden noch nicht an ein Modell gesendet.")
+
+        st.markdown("**Screenshots aus Videos**")
+        shots_n = st.number_input(
+            "Anzahl Screenshots pro Video", 1, 200, int(SAVED.get("shots_n", 10)), step=1, key="shots_n_in",
+            help="Gleichmäßig über das Video verteilt. Beispiel: 10 Bilder bei 20 Sekunden = alle 2 Sekunden "
+                 "eines (jeweils in der Mitte ihres Abschnitts, also nie das allererste/letzte Bild).")
+        persist(shots_n=int(shots_n))
+        shots_over = st.checkbox("Vorhandene Screenshots neu erzeugen", value=False, key="shots_over",
+                                 help="Aus: Videos, die schon genau diese Anzahl Screenshots haben, werden übersprungen.")
+        _ml = set(st.session_state.media_list)
+        shot_videos = [p for p in st.session_state.shot_sel if p in _ml]
+        if not st.session_state.media_list:
+            st.caption("Lade zuerst Medien unter '3 · Medien laden'. Danach setzt du in der Galerie unter jedem "
+                       "Video den Haken '📸 Screenshots'.")
+        else:
+            _a1, _a2, _a3 = st.columns(3)
+            _a1.button("Alle angezeigten", on_click=shot_select_cb, args=("shown",), key="shot_all_shown",
+                       use_container_width=True, help="Alle Videos, die rechts (nach den Filtern) angezeigt werden.")
+            _a2.button("Alle geladenen", on_click=shot_select_cb, args=("all",), key="shot_all_loaded",
+                       use_container_width=True, help="Alle geladenen Videos, auch wenn sie gefiltert sind.")
+            _a3.button("Keine", on_click=shot_select_cb, args=("none",), key="shot_none",
+                       use_container_width=True)
+            st.caption(f"{len(shot_videos)} Videos gewählt.")
+            if shot_videos:
+                _outs = sorted({rel(core.shots_folder(p)) for p in shot_videos})
+                st.caption("Ablage: " + " · ".join(_outs[:4]) + (f" · … (+{len(_outs) - 4})" if len(_outs) > 4 else ""))
+        if not core.find_ffmpeg():
+            st.warning("ffmpeg wurde nicht gefunden. Das Paket 'imageio-ffmpeg' wird beim Start aus "
+                       "requirements.txt installiert (Programm neu starten) oder ffmpeg im PATH einrichten.")
+        shots_go = st.button("📸 Screenshots extrahieren", type="primary", use_container_width=True,
+                             key="shots_go", disabled=not shot_videos)
+
 # Meldung zum Laden von Material (das Laden selbst passiert im Callback load_cb)
 _lm = st.session_state.pop("load_msg", None)
 if _lm:
@@ -828,6 +933,34 @@ elif cd_btn:
                                   "new": 0, "skipped": 0, "ok": False, "error": str(e)[:200],
                                   "videos": _wv, "images": _wi})
                 status.error(f"Fehler bei {src} · {key}: {e}")
+
+elif shots_go:
+    _vids = list(shot_videos)
+    with progress_area:
+        st.markdown(f"**📸 Screenshots · {len(_vids)} Videos × {int(shots_n)}**")
+        bar, status = st.progress(0.0), st.empty()
+    _made, _done, _errs = 0, 0, []
+    for _i, _v in enumerate(_vids):
+        core.set_progress(bar, _i / len(_vids), f"{_i + 1}/{len(_vids)}: {Path(_v).name}")
+        try:
+            _made += len(core.extract_screenshots(_v, int(shots_n), overwrite=bool(shots_over)))
+            _done += 1
+        except RuntimeError as e:
+            _errs.append(f"{Path(_v).name}: {e}")
+            if "ffmpeg nicht gefunden" in str(e):
+                break
+    core.set_progress(bar, 1.0, f"{_done} von {len(_vids)} Videos fertig")
+    _dirs = sorted({rel(core.shots_folder(p)) for p in _vids})
+    with progress_area:
+        if _done:
+            status.success(f"Fertig: {_done} Videos, {_made} Screenshots. Ordner: " + ", ".join(_dirs[:4])
+                           + (" …" if len(_dirs) > 4 else ""))
+        else:
+            status.error("Es wurden keine Screenshots erzeugt.")
+        if _errs:
+            st.warning("Nicht verarbeitet:\n\n" + "\n".join(f"- {x}" for x in _errs[:10]))
+    if st.session_state.media_list:
+        render_media(gallery_area)
 
 elif start:
     names = ([core.clean_username(_redo["url"])] if _redo else
