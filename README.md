@@ -1,0 +1,89 @@
+# TikTok Downloader (Version 1.0-beta)
+
+Lädt Videos von TikTok-Accounts (yt-dlp) sowie Alben und Suchen von Cyberdrop, Turbo, Bunkr
+und Gelbooru (gallery-dl) herunter, zeigt sie in einer Galerie und lässt dich sie selbst mit
+👍 (gut), 👎 (schlecht) und ⭐ (Favorit) markieren, filtern und sortieren.
+
+**Es gibt keine KI-Funktionen.** Nichts wird an ein Modell oder einen Server gesendet, es gibt
+keine automatische Bewertung, keine Screenshots, keinen Chat und keine Prompts.
+
+## Schnellstart
+
+**Windows:** Doppelklick auf `start_downloader.bat`
+
+**macOS / Linux:** `bash start_downloader.sh`
+
+Beim **ersten Start** auf einem Rechner wird automatisch eine virtuelle Umgebung (`venv`) angelegt
+und alles aus `requirements.txt` installiert (ca. 1-3 Minuten, Internet nötig). Danach öffnet sich
+der Browser mit dem Tool. Das Konsolenfenster muss offen bleiben, solange das Tool läuft.
+
+Voraussetzung: **Python 3.9 oder neuer** (unter Windows den Haken "Add python.exe to PATH" setzen).
+
+## Ordner
+
+```
+tiktok-tool/
+├── downloader.py          Oberfläche (Streamlit)
+├── tt_core.py             Logik (Downloads, Cookies, Markierungen) – muss im selben Ordner liegen
+├── version.txt            Versionsnummer (wird in Konsole und Oberfläche angezeigt)
+├── requirements.txt       Benötigte Pakete
+├── start_downloader.bat   Starter (Windows)   ·   start_downloader.sh (macOS/Linux)
+├── update.py / update.bat Einspielen von Updates (siehe unten)
+├── settings.json          Wird automatisch angelegt (Zielordner, Spaltenbreite, Cookies …)
+├── .streamlit/config.toml Dunkles Design
+├── venv/                  Wird automatisch angelegt (NICHT kopieren)
+└── downloads/             Wird automatisch angelegt
+    └── <username>/
+        ├── <username>_<datum>_<id>.mp4
+        ├── <username>_beschreibung.txt, <username>_profilbild.jpg
+        └── markierungen.json      deine 👍 👎 ⭐ (nur wenn du etwas markiert hast)
+```
+
+Alle Pfade sind relativ zum Ordner, in dem `downloader.py` liegt. Der Zielordner lässt sich in
+der App ändern. Das Tool legt keine Protokoll- oder Log-Dateien an.
+
+## Bedienung
+
+1. **Download:** Quelle wählen (TikTok, Cyberdrop/Turbo/Bunkr, Gelbooru), Accounts bzw. Album-Links
+   eintragen, bei den Album-Quellen den Zielordner anhaken, "Download starten". Schon geladene Dateien
+   werden übersprungen. Album-Quellen nur für Material, das du nutzen darfst.
+2. **TikTok-Cookies:** Anmeldung aus dem Browser lesen oder eine `cookies.txt` verwenden.
+3. **Medien laden:** Ordner anhaken und laden. Rechts erscheinen Videos und Bilder mit den Knöpfen
+   👍 👎 ⭐ (nochmal klicken nimmt die Markierung zurück). "Nur markiertes Material laden" zeigt nur,
+   was du markiert hast. Unter "🔎 Filter & Sortierung" filterst du nach Markierung, Typ und
+   Eigenschaft (⭐, 👍, 👎, ohne 👎) und sortierst, z. B. Favoriten zuerst.
+4. **Download-Verlauf:** Liste der Downloads seit dem Start (nur im Arbeitsspeicher). "Nur Neues
+   nachladen" wiederholt einen Download.
+
+Die Regler "Breite der linken Spalte" und "Höhe der Galerie" werden gespeichert. Videos laden und
+spielen nur, solange sie im sichtbaren Bereich sind.
+
+## Aus älteren Versionen
+
+- Deine 👍 👎 ⭐ aus der alten Bewertungsdatei (`screenshots_ai_checked/ratings.json`) werden beim
+  ersten Markieren in `markierungen.json` übernommen. Alle anderen Daten der KI-Bewertung werden nicht
+  mehr verwendet.
+- Alte Ordner `screenshots_ai_checked` und `ref2video_auswahl` bleiben liegen (nichts wird gelöscht),
+  werden aber in der App ausgeblendet und nicht als Material angezeigt. Du kannst sie von Hand löschen.
+- `prompts.json` wird von `update.py` ins Backup verschoben. Alte Einstellungen zu Server, Modell,
+  Tags und Ideen werden aus `settings.json` entfernt.
+
+## Versionen und Updates
+
+Die Version steht in `version.txt` und erscheint in der Konsole und oben links in der Oberfläche.
+Updates (einzelne Dateien oder eine `.zip`) kommen in den Ordner `update/`, danach `update.bat`
+doppelklicken. Alte Dateien werden vorher in `backup/` gesichert. `settings.json`, `cookies.txt`,
+`downloads/` und `venv/` werden nie angefasst. Liegen mehrere Zips im Ordner, werden sie nach Version
+sortiert (alt → neu) angewendet. **Nach jedem Update das Programm einmal neu starten.**
+Siehe `CHANGELOG.md`.
+
+## Design
+
+Das Programm nutzt ein dunkles Design. Es steht in `.streamlit/config.toml` unter `[theme]`
+(Farben dort anpassbar). Nach der ersten Aktivierung einmal neu starten.
+
+## Fehlersuche
+
+- **Cookies nicht lesbar:** Browser komplett schließen oder die Option "cookies.txt-Datei" verwenden.
+- **Download schlägt fehl:** gallery-dl und yt-dlp werden bei jedem Start aktualisiert; ein Neustart
+  hilft oft. Bei Gelbooru kann ein API-Zugang (User-ID und API-Key) nötig sein.

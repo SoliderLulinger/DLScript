@@ -1,0 +1,8 @@
+UPDATE-ORDNER
+=============
+Neue Dateien, die du von Claude bekommst (einzelne Dateien oder eine .zip), kommen HIER hinein.
+Danach im Tool-Ordner  update.bat  doppelklicken.
+
+- Alte Versionen werden vorher in backup\ gesichert.
+- settings.json, cookies.txt, downloads\ und venv\ werden nie angefasst.
+- Eingespielte Dateien wandern nach update\applied\.

@@ -1,0 +1,752 @@
+"""
+tt_core.py – Kernlogik des Downloaders (ohne Streamlit-Abhängigkeit)
+
+Abschnitte:
+  1. Pfade & Einstellungen
+  2. Medien auflisten, eigene Markierungen (👍 👎 ⭐), Filter
+  3. TikTok-Cookies und Profil
+  4. Download-Verlauf (nur Arbeitsspeicher)
+  5. Downloads: TikTok (yt-dlp) und Cyberdrop/Turbo/Bunkr/Gelbooru (gallery-dl)
+
+Alle relativen Pfade gelten relativ zum Ordner, in dem diese Datei liegt.
+Es gibt keine KI-Funktionen: nichts wird an ein Modell oder einen Server gesendet.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime
+from io import BytesIO
+from pathlib import Path
+
+import requests
+import yt_dlp
+
+# ==========================================================================
+# 1. Pfade & Einstellungen
+# ==========================================================================
+BASE_DIR = Path(__file__).resolve().parent
+os.chdir(BASE_DIR)  # egal von wo gestartet: Arbeitsordner = Programmordner
+
+SETTINGS_FILE = BASE_DIR / "settings.json"
+
+
+def _read_version() -> str:
+    try:
+        return (BASE_DIR / "version.txt").read_text(encoding="utf-8").strip() or "unbekannt"
+    except OSError:
+        return "unbekannt"
+
+
+VERSION = _read_version()  # steht in der Datei version.txt im Programmordner
+CORE_API = 10  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
+def _say(msg: str) -> None:
+    """Konsolenausgabe, die auch bei exotischer Windows-Codepage nie abstürzt."""
+    try:
+        print(msg, flush=True)
+    except (UnicodeError, OSError):
+        pass
+
+
+_say(f"TikTok Downloader Version {VERSION}")  # Konsole (einmal pro Start)
+VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".m4v"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif"}
+UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+)
+
+# Ordner früherer Versionen (Screenshots, Exporte): werden ausgeblendet, aber nie gelöscht
+HIDDEN_DIRS = {"screenshots_ai_checked", "ref2video_auswahl"}
+MARKS_FILE = "markierungen.json"  # deine 👍 👎 ⭐ je Ordner (einzige Datei, die das Tool zu Medien anlegt)
+
+# Einstellungen früherer Versionen, die es nicht mehr gibt (werden beim Laden entfernt)
+_OBSOLETE_SETTINGS = {"use_vision", "backend", "host", "model", "no_think", "ctx_tokens", "chat_ctx_tokens",
+                      "frames", "min_score", "shots_per_video", "tags", "idea", "n_cand", "video_secs",
+                      "best_source"}
+
+
+def load_settings() -> dict:
+    try:
+        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if k not in _OBSOLETE_SETTINGS}
+
+
+def save_settings(data: dict) -> None:
+    try:
+        SETTINGS_FILE.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError:
+        pass  # Speichern ist optional und darf die App nie stören
+
+
+SAVED = load_settings()
+
+
+def retire_obsolete() -> None:
+    """Dateien entfernter Funktionen (prompts.json der KI) kommen ins Backup statt in den Programmordner.
+    Es wird nichts gelöscht; die Datei liegt danach in backup/<Zeitstempel>/."""
+    f = BASE_DIR / "prompts.json"
+    if f.is_file():
+        try:
+            dest = BASE_DIR / "backup" / datetime.now().strftime("%Y-%m-%d_%H%M%S") / f.name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            f.replace(dest)
+            _say("prompts.json wird nicht mehr gebraucht und liegt jetzt im Ordner backup/")
+        except OSError:
+            pass
+
+
+retire_obsolete()
+
+
+def persist(**values) -> None:
+    """Speichert Einstellungen nur, wenn sie sich geändert haben."""
+    if any(SAVED.get(k) != v for k, v in values.items()):
+        SAVED.update(values)
+        save_settings(SAVED)
+
+
+def resolve_path(p: str) -> Path:
+    """Relative Pfade gelten IMMER relativ zum Programmordner."""
+    path = Path((p or "").strip() or ".").expanduser()
+    return path if path.is_absolute() else BASE_DIR / path
+
+
+def rel(path) -> str:
+    """Pfad möglichst relativ zum Programmordner anzeigen."""
+    try:
+        return str(Path(path).resolve().relative_to(BASE_DIR))
+    except ValueError:
+        return str(path)
+
+
+def set_progress(bar, frac: float, text: str = "") -> None:
+    """Fortschrittsbalken mit Text (z. B. '3 von 10 Videos bewertet'); robust für alte Streamlit-Versionen."""
+    frac = max(0.0, min(1.0, float(frac)))
+    try:
+        bar.progress(frac, text=text) if text else bar.progress(frac)
+    except TypeError:
+        bar.progress(frac)
+
+
+def clean_username(raw: str) -> str:
+    """Akzeptiert 'name', '@name' oder volle Profil-URL."""
+    raw = raw.strip()
+    m = re.search(r"tiktok\.com/@([\w.\-]+)", raw)
+    return m.group(1) if m else raw.lstrip("@")
+
+
+def list_videos(folder: Path) -> list[Path]:
+    """Videos, die direkt in diesem Ordner liegen (ohne Unterordner)."""
+    try:
+        return sorted(
+            p for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTS
+        )
+    except OSError:
+        return []
+
+
+PICS_DIRNAME = "pics"
+
+
+def list_pics(folder: Path) -> list[Path]:
+    """Vorhandene Bilder im Unterordner 'pics' (auch dessen Unterordner)."""
+    d = Path(folder) / PICS_DIRNAME
+    try:
+        return sorted(p for p in d.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
+    except OSError:
+        return []
+
+
+def pic_key(folder, path) -> str:
+    return Path(path).relative_to(Path(folder)).as_posix()
+
+
+def image_home(path) -> tuple[Path, str]:
+    """Wo die Bewertung eines Bildes gespeichert wird: (Ordner, Schlüssel). Liegt das Bild in einem
+    Unterordner 'pics', gehört es zum Ordner darüber (Schlüssel 'pics/…'), sonst zu seinem Ordner."""
+    path = Path(path)
+    for anc in path.parents:
+        if anc.name == PICS_DIRNAME and anc.parent != anc:
+            return anc.parent, path.relative_to(anc.parent).as_posix()
+    return path.parent, path.name
+
+
+def person_of(path, root) -> str:
+    """Welche Person (= Account-Ordner direkt unter dem Zielordner) gehört zu dieser Datei?"""
+    p, root = Path(path), Path(root)
+    try:
+        parts = p.relative_to(root).parts
+    except ValueError:
+        return p.parent.name
+    return root.name if len(parts) <= 1 or parts[0] == PICS_DIRNAME else parts[0]
+
+
+def _is_extra(p: Path) -> bool:
+    """Dateien, die das Tool selbst anlegt (Profilbild …), zählen nicht als Material."""
+    return p.stem.endswith("_profilbild") or bool(HIDDEN_DIRS & set(p.parts))
+
+
+def list_media(folder, recursive: bool = False) -> list[Path]:
+    """Alle Videos und Bilder eines Ordners. Ohne 'recursive': nur Dateien direkt im Ordner (auch
+    'pics' ist ein eigener Ordner und wird nur bei Auswahl einbezogen); mit 'recursive': alles
+    unterhalb (ohne den Screenshot-Ordner)."""
+    folder = Path(folder)
+    exts = VIDEO_EXTS | IMAGE_EXTS
+    try:
+        if recursive:
+            found = [p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in exts]
+        else:
+            found = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in exts]
+    except OSError:
+        return []
+    return sorted({p for p in found if not _is_extra(p)}, key=lambda p: (str(p.parent).lower(), p.name.lower()))
+
+
+def expand_folders(folders, recursive: bool) -> list[Path]:
+    """Die Ordner selbst, mit 'recursive' zusätzlich alle Unterordner."""
+    out: list[Path] = []
+    for f in folders:
+        f = Path(f)
+        out.append(f)
+        if recursive:
+            try:
+                out += [d for d in f.rglob("*") if d.is_dir() and not (HIDDEN_DIRS & set(d.parts))]
+            except OSError:
+                pass
+    return list(dict.fromkeys(out))
+
+
+def media_kind(path) -> str:
+    return "video" if Path(path).suffix.lower() in VIDEO_EXTS else "image"
+
+# ==========================================================================
+# 2b. Eigene Markierungen (👍 gut · 👎 schlecht · ⭐ Favorit) und Filter
+# ==========================================================================
+MANUAL_KEYS = ("manual", "fav")  # "manual": "up" / "down", "fav": True
+
+
+def _marks_path(folder) -> Path:
+    return Path(folder) / MARKS_FILE
+
+
+def _clean_marks(data) -> dict:
+    out = {}
+    if isinstance(data, dict):
+        for k, v in data.items():
+            if isinstance(v, dict):
+                m = {x: v[x] for x in MANUAL_KEYS if v.get(x)}
+                if m:
+                    out[str(k)] = m
+    return out
+
+
+def load_marks(folder) -> dict:
+    """Markierungen eines Ordners: {Dateiname bzw. 'pics/…': {"manual": "up"|"down", "fav": True}}.
+    Gibt es noch keine Datei, werden 👍/👎/⭐ aus der alten Bewertungsdatei früherer Versionen übernommen
+    (nur diese Markierungen, sonst nichts); die alte Datei wird nicht verändert."""
+    folder = Path(folder)
+    try:
+        p = _marks_path(folder)
+        if p.exists():
+            return _clean_marks(json.loads(p.read_text(encoding="utf-8")).get("marks"))
+        old = folder / "screenshots_ai_checked" / "ratings.json"
+        if old.exists():
+            raw = json.loads(old.read_text(encoding="utf-8"))
+            return _clean_marks({**(raw.get("videos") or {}), **(raw.get("images") or {})})
+    except (OSError, json.JSONDecodeError, AttributeError):
+        pass
+    return {}
+
+
+def _write_marks(folder, marks: dict) -> None:
+    p = _marks_path(folder)
+    p.write_text(json.dumps({"marks": marks}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _mark_home(path) -> tuple[Path, str]:
+    """Ordner und Schlüssel, unter denen die Markierung einer Datei gespeichert wird."""
+    path = Path(path)
+    return (path.parent, path.name) if media_kind(path) == "video" else image_home(path)
+
+
+def find_label(path, _cache: dict | None = None) -> dict | None:
+    """Deine Markierung einer Datei ({"manual": …, "fav": …}) oder None, wenn nichts markiert ist."""
+    home, key = _mark_home(path)
+    cache = _cache if _cache is not None else {}
+    if ("m", home) not in cache:
+        cache[("m", home)] = load_marks(home)
+    return cache[("m", home)].get(key)
+
+
+def manual_bonus(label: dict | None) -> float:
+    """Punktwert einer Markierung (für die Sortierung): Favorit +3, 👍 +2, 👎 -6."""
+    if not label:
+        return 0.0
+    return (3.0 if label.get("fav") else 0.0) + {"up": 2.0, "down": -6.0}.get(label.get("manual"), 0.0)
+
+
+def set_manual(path, action: str) -> bool:
+    """Schaltet 👍 ('up'), 👎 ('down') oder ⭐ ('fav') für eine Datei um und speichert es.
+    Nochmal dasselbe wählen nimmt die Markierung zurück."""
+    if action not in ("up", "down", "fav"):
+        return False
+    home, key = _mark_home(path)
+    marks = load_marks(home)
+    lab = dict(marks.get(key) or {})
+    if action == "fav":
+        if lab.get("fav"):
+            lab.pop("fav")
+        else:
+            lab["fav"] = True
+    elif lab.get("manual") == action:
+        lab.pop("manual")
+    else:
+        lab["manual"] = action
+    if lab:
+        marks[key] = lab
+    else:
+        marks.pop(key, None)
+    try:
+        _write_marks(home, marks)
+    except OSError:
+        return False
+    return True
+
+
+def collect_media(folders, recursive: bool = False, only_marked: bool = False) -> list[Path]:
+    """Das 'geladene Material': alle Videos/Bilder der Ordner (optional nur die mit deiner Markierung)."""
+    out: dict[Path, None] = {}
+    cache: dict = {}
+    for folder in folders:
+        for p in list_media(folder, recursive):
+            if only_marked and not find_label(p, cache):
+                continue
+            out[p] = None
+    return sorted(out, key=lambda p: (str(p.parent).lower(), p.name.lower()))
+
+
+FILTER_SORTS = ["Name", "Neueste zuerst", "Favoriten zuerst", "Ohne Markierung zuerst"]
+FILTER_PROPS = {"⭐ Favorit": "fav", "👍 Gut": "up", "👎 Schlecht": "down", "Ohne 👎": "not_down"}
+
+
+def _prop_ok(lab: dict | None, prop: str) -> bool:
+    key = FILTER_PROPS[prop]
+    lab = lab or {}
+    if key in ("up", "down"):
+        return lab.get("manual") == key
+    if key == "not_down":
+        return lab.get("manual") != "down"
+    return bool(lab.get(key))
+
+
+def filter_media(paths, marked: str = "Alle", kind: str = "Alle", props=(), sort: str = "Name") -> list:
+    """Filtert und sortiert das geladene Material nur für die ANZEIGE. Alle Filter gelten zusammen."""
+    cache: dict = {}
+    rows = []
+    for p in paths:
+        lab = find_label(p, cache)
+        if (marked == "Markiert" and not lab) or (marked == "Unmarkiert" and lab):
+            continue
+        k = media_kind(p)
+        if (kind == "Videos" and k != "video") or (kind == "Bilder" and k != "image"):
+            continue
+        if any(not _prop_ok(lab, x) for x in props if x in FILTER_PROPS):
+            continue
+        rows.append((p, lab))
+    if sort == "Favoriten zuerst":
+        rows.sort(key=lambda r: -manual_bonus(r[1]))
+    elif sort == "Neueste zuerst":
+        def mt(x):
+            try:
+                return -Path(x).stat().st_mtime
+            except OSError:
+                return 0.0
+        rows.sort(key=lambda r: mt(r[0]))
+    elif sort == "Ohne Markierung zuerst":
+        rows.sort(key=lambda r: r[1] is not None)
+    return [r[0] for r in rows]
+
+
+# ==========================================================================
+# 3. TikTok-Cookies
+# ==========================================================================
+BROWSERS = ["brave", "chrome", "edge", "firefox", "chromium", "opera", "vivaldi", "safari"]
+
+
+def cookie_opts(cfg: dict) -> dict:
+    """yt-dlp-Optionen für die gewählte Cookie-Quelle."""
+    mode = cfg.get("mode", "none")
+    if mode == "browser":
+        browser = cfg.get("browser") or "brave"
+        profile = (cfg.get("profile") or "").strip()
+        return {"cookiesfrombrowser": (browser, profile) if profile else (browser,)}
+    if mode == "file":
+        path = resolve_path(cfg.get("file") or "cookies.txt")
+        if not path.is_file():
+            raise FileNotFoundError(f"Cookie-Datei nicht gefunden: {rel(path)}")
+        return {"cookiefile": str(path)}
+    return {}
+
+
+def check_cookies(cfg: dict) -> dict:
+    """Liest die Cookies wirklich ein und meldet, was für TikTok vorhanden ist."""
+    extra = cookie_opts(cfg)
+    if not extra:
+        raise RuntimeError("Keine Cookie-Quelle ausgewählt.")
+    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, **extra}) as ydl:
+        cookies = [c for c in ydl.cookiejar if "tiktok" in (c.domain or "")]
+    names = sorted({c.name for c in cookies})
+    return {
+        "count": len(cookies),
+        "names": names,
+        "logged_in": any(n in names for n in ("sessionid", "sessionid_ss")),
+        "mstoken": "msToken" in names,
+    }
+
+
+def build_opts(cfg: dict, sleep: int, note=None) -> dict:
+    """Basis-Optionen für yt-dlp inkl. Cookies. Fehler beim Cookie-Lesen sind nicht
+    kritisch: dann läuft der Download ohne Anmeldung weiter (mit Warnung)."""
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "ignoreerrors": True,
+        "retries": 5,
+        "fragment_retries": 5,
+        "sleep_interval": sleep,
+        "max_sleep_interval": sleep + 3,
+        "user_agent": UA,
+    }
+    try:
+        extra = cookie_opts(cfg)
+        if extra:
+            with yt_dlp.YoutubeDL({**opts, **extra}) as ydl:
+                n = sum(1 for c in ydl.cookiejar if "tiktok" in (c.domain or ""))
+            opts.update(extra)
+            if n == 0 and note is not None:
+                note.warning(
+                    "Cookies gelesen, aber keine von TikTok darin. "
+                    "Öffne tiktok.com im Browser und melde dich an."
+                )
+    except Exception as e:  # noqa: BLE001
+        if note is not None:
+            note.warning(
+                f"Cookies konnten nicht gelesen werden ({e}). "
+                "Es geht ohne Anmeldung weiter. Teste die Cookies im Bereich 🍪."
+            )
+    return opts
+
+
+def list_video_urls(username: str, opts: dict, limit: int) -> list[str]:
+    list_opts = {**opts, "extract_flat": True}
+    if limit > 0:
+        list_opts["playlistend"] = limit
+    with yt_dlp.YoutubeDL(list_opts) as ydl:
+        info = ydl.extract_info(f"https://www.tiktok.com/@{username}", download=False)
+    entries = [e for e in (info or {}).get("entries", []) if e]
+    urls = [e.get("url") or e.get("webpage_url") for e in entries]
+    return [u for u in urls if u]
+
+
+# ==========================================================================
+# 3b. Profil: Beschreibung, Profilbild, Ordner-Icon
+# ==========================================================================
+def fetch_profile(username: str, opts: dict) -> dict:
+    """Liest Profildaten aus der TikTok-Profilseite (mit den Cookies aus opts)."""
+    headers = {"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"}
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        jar = ydl.cookiejar
+    r = requests.get(
+        f"https://www.tiktok.com/@{username}", headers=headers, cookies=jar, timeout=20
+    )
+    m = re.search(
+        r'<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>',
+        r.text,
+        re.S,
+    )
+    if not m:
+        raise RuntimeError("Profilseite lieferte keine Daten (evtl. Bot-Sperre).")
+    info = json.loads(m.group(1))["__DEFAULT_SCOPE__"]["webapp.user-detail"]["userInfo"]
+    user, stats = info["user"], info.get("stats", {})
+
+    avatar = None
+    url = user.get("avatarLarger") or user.get("avatarMedium")
+    if url:
+        ar = requests.get(url, headers=headers, timeout=20)
+        if ar.ok:
+            avatar = ar.content
+    return {
+        "username": user.get("uniqueId", username),
+        "nickname": user.get("nickname", ""),
+        "bio": user.get("signature", ""),
+        "followers": stats.get("followerCount"),
+        "videos": stats.get("videoCount"),
+        "avatar": avatar,
+    }
+
+
+def set_folder_icon(folder: Path, avatar_bytes: bytes) -> None:
+    """Setzt das Profilbild als Ordner-Icon (nur Windows)."""
+    if os.name != "nt":
+        return
+    from PIL import Image
+
+    ico = folder / "folder_icon.ico"
+    ini = folder / "desktop.ini"
+    for p in (ico, ini):
+        if p.exists():
+            subprocess.run(["attrib", "-h", "-s", str(p)], capture_output=True)
+
+    img = Image.open(BytesIO(avatar_bytes)).convert("RGBA")
+    side = min(img.size)
+    left, top = (img.width - side) // 2, (img.height - side) // 2
+    img = img.crop((left, top, left + side, top + side)).resize((256, 256))
+    img.save(ico, format="ICO", sizes=[(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)])
+
+    ini.write_text(
+        "[.ShellClassInfo]\r\nIconResource=folder_icon.ico,0\r\n"
+        "IconFile=folder_icon.ico\r\nIconIndex=0\r\n",
+        encoding="ascii",
+    )
+    subprocess.run(["attrib", "+h", "+s", str(ico)], capture_output=True)
+    subprocess.run(["attrib", "+h", "+s", str(ini)], capture_output=True)
+    subprocess.run(["attrib", "+s", str(folder)], capture_output=True)
+    try:
+        ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def save_profile(folder: Path, username: str, prof: dict) -> None:
+    f, v = prof.get("followers"), prof.get("videos")
+    lines = [
+        f"Name:      {prof['nickname']}",
+        f"Username:  @{prof['username']}",
+        f"Link:      https://www.tiktok.com/@{prof['username']}",
+        f"Follower:  {f:,}" if isinstance(f, int) else "Follower:  -",
+        f"Videos:    {v:,}" if isinstance(v, int) else "Videos:    -",
+        f"Abgerufen: {datetime.now():%d.%m.%Y %H:%M}",
+        "",
+        "Beschreibung:",
+        prof["bio"] or "(keine)",
+        "",
+    ]
+    (folder / f"{username}_beschreibung.txt").write_text("\n".join(lines), encoding="utf-8-sig")
+    if prof.get("avatar"):
+        (folder / f"{username}_profilbild.jpg").write_bytes(prof["avatar"])
+        set_folder_icon(folder, prof["avatar"])
+
+
+def _safe(text: str) -> str:
+    return re.sub(r"[^\w\-]+", "_", text, flags=re.UNICODE).strip("_")[:30]
+
+
+# ==========================================================================
+# 4. Download-Verlauf
+# ==========================================================================
+
+
+_HISTORY: list[dict] = []  # nur im Arbeitsspeicher (gilt bis zum Beenden des Tools), keine Datei
+
+
+def history_load() -> list[dict]:
+    return list(_HISTORY)
+
+
+def history_add(entry: dict, keep: int = 200) -> None:
+    """Merkt sich einen Download (neueste zuerst) nur im Arbeitsspeicher."""
+    _HISTORY.insert(0, {"time": datetime.now().isoformat(timespec="seconds"), **entry})
+    del _HISTORY[keep:]
+
+
+def history_clear() -> None:
+    _HISTORY.clear()
+
+
+# ==========================================================================
+# 5. Downloads: Cyberdrop/Turbo/Bunkr/Gelbooru (gallery-dl) und TikTok (yt-dlp)
+# ==========================================================================
+ALBUM_RE = re.compile(r"^https?://(?:www\.)?(cyberdrop|turbo|turbovid|bunkr)\.[a-z]{2,}/a/([\w\-]+)", re.I)
+def ext_filter(want_videos: bool, want_images: bool) -> str:
+    """gallery-dl --filter Ausdruck für die gewählten Dateitypen."""
+    exts = (sorted(e[1:] for e in VIDEO_EXTS) if want_videos else []) + \
+           (sorted(e[1:] for e in IMAGE_EXTS) if want_images else [])
+    return "extension.lower() in (" + ",".join(f"'{e}'" for e in exts) + ")"
+
+
+def parse_album_url(raw: str):
+    """(Album-URL, Album-ID, Quelle) für Cyberdrop-/Turbo-Albenlinks (Cyberdrop/Turbo/Bunkr), sonst None."""
+    raw = (raw or "").strip()
+    m = ALBUM_RE.match(raw)
+    if not m:
+        return None
+    g = m.group(1).lower()
+    source = "turbo" if g.startswith("turbo") else ("bunkr" if g == "bunkr" else "cyberdrop")
+    return raw.split("#")[0], m.group(2), source
+
+
+def build_gelbooru(text: str, want_videos: bool = True, want_images: bool = False):
+    """Aus Suchbegriffen (oder einer Gelbooru-Link) -> (URL, Ordnername). None, wenn leer."""
+    from urllib.parse import parse_qs, quote_plus, urlparse
+
+    text = (text or "").strip()
+    if not text:
+        return None
+    if text.lower().startswith("http"):
+        if "gelbooru." not in text.lower():
+            return None
+        tags = parse_qs(urlparse(text).query).get("tags", [""])[0]
+        key = _safe(tags.replace(" ", "_")) or "gelbooru"
+        return text, key
+    tokens = text.split()
+    if want_videos and not want_images and not any(t.lower() in ("video", "animated") for t in tokens):
+        tokens.append("video")  # sonst müsste gallery-dl alle Bilder durchsuchen
+    elif want_images and not want_videos and not any(t.lstrip("-").lower() == "video" for t in tokens):
+        tokens.append("-video")  # nur Bilder: Videos ausschließen
+    url = "https://gelbooru.com/index.php?page=post&s=list&tags=" + quote_plus(" ".join(tokens))
+    return url, _safe("_".join(tokens)) or "gelbooru"
+
+
+def ensure_gallery_dl(status=None) -> None:
+    """Installiert gallery-dl automatisch, falls es in dieser Umgebung fehlt."""
+    import importlib.util
+
+    if importlib.util.find_spec("gallery_dl") is not None:
+        return
+    if status is not None:
+        status.info("gallery-dl fehlt und wird jetzt installiert (einmalig) …")
+    r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "gallery-dl"],
+                       capture_output=True, text=True)
+    importlib.invalidate_caches()
+    if r.returncode != 0 or importlib.util.find_spec("gallery_dl") is None:
+        raise RuntimeError("gallery-dl konnte nicht installiert werden (Internet?). Manuell: "
+                           "venv aktivieren und 'python -m pip install gallery-dl' ausführen. "
+                           + (r.stderr or "")[-200:])
+
+
+def download_gallerydl(url, source, key, out_root, want_videos, want_images, sleep, limit, extra_opts,
+                       bar, status, note, gallery, target_dir=None) -> tuple:
+    """Lädt per gallery-dl (Cyberdrop, Turbo, Bunkr, Gelbooru) in den gewählten Zielordner
+    (target_dir; ohne Angabe nach <zielordner>/<quelle>/<key>/)."""
+    ensure_gallery_dl(status)
+    folder = Path(target_dir) if target_dir else resolve_path(out_root) / source / key
+    folder.mkdir(parents=True, exist_ok=True)
+    label_txt = f"{source}/{key}"
+
+    cmd = [sys.executable, "-m", "gallery_dl", "-D", str(folder),
+           "--download-archive", str(folder / ".gdl_archive.sqlite"),
+           "--sleep", str(max(0, int(sleep)))]
+    cmd += ["--filter", ext_filter(want_videos, want_images)]
+    if limit and int(limit) > 0:
+        cmd += ["--range", f"1-{int(limit)}"]
+    for k_, v_ in (extra_opts or {}).items():
+        if v_:
+            cmd += ["-o", f"{k_}={v_}"]
+    cmd.append(url)
+
+    state = {"done": 0, "skipped": 0}
+    tail: list[str] = []
+    status.info(f"{label_txt}: Download startet …")
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            encoding="utf-8", errors="replace", cwd=str(BASE_DIR))
+    try:
+        for line in proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            if line.startswith("#"):  # bereits vorhanden (gallery-dl überspringt)
+                state["skipped"] += 1
+                status.info(f"{label_txt}: {state['done']} geladen, "
+                            f"{state['skipped']} schon vorhanden …")
+                continue
+            p = Path(line)
+            if not p.is_file():
+                tail = (tail + [line])[-6:]  # Meldungen von gallery-dl
+                continue
+            if not p.name.startswith(key + "_"):  # Dateiname enthält die Album-ID
+                new = p.with_name(f"{key}_{p.name}")
+                if not new.exists():
+                    p.rename(new)
+                    p = new
+            state["done"] += 1
+            set_progress(bar, (state["done"] / int(limit)) if limit and int(limit) > 0 else 0.0,
+                         f"{state['done']} Dateien geladen")
+            status.info(f"{label_txt}: {state['done']} Dateien geladen …")
+            if p.suffix.lower() in VIDEO_EXTS or p.suffix.lower() in IMAGE_EXTS:
+                gallery.add(str(p))
+        proc.wait()
+    finally:
+        if proc.poll() is None:  # z. B. nach Stop: gallery-dl nicht weiterlaufen lassen
+            proc.terminate()
+
+    if proc.returncode and state["done"] == 0 and state["skipped"] == 0:
+        msg = " | ".join(tail) or f"gallery-dl Fehlercode {proc.returncode}"
+        hint = ""
+        if source == "gelbooru" and ("401" in msg or "api" in msg.lower()):
+            hint = (" Gelbooru verlangt evtl. einen API-Zugang: User-ID und API-Key stehen "
+                    "in deinem Gelbooru-Konto unter Einstellungen > Optionen.")
+        if "nsupported" in msg or "No suitable extractor" in msg:
+            hint = (" Diese Domain wird von gallery-dl evtl. (noch) nicht erkannt. Das Tool "
+                    "aktualisiert gallery-dl bei jedem Start; ein Neustart kann helfen.")
+        raise RuntimeError(msg[:300] + hint)
+    return state["done"], folder, state
+
+
+def download_account(username, out_root, cookie_cfg, limit, sleep, bar, status, note,
+                     gallery) -> tuple:
+    folder = resolve_path(out_root) / username
+    folder.mkdir(parents=True, exist_ok=True)
+    opts = build_opts(cookie_cfg, sleep, note)
+
+    status.info(f"@{username}: Profil wird geladen …")
+    try:
+        save_profile(folder, username, fetch_profile(username, opts))
+    except Exception as e:  # noqa: BLE001
+        note.warning(f"Profilinfos/Ordner-Icon nicht gespeichert: {e}")
+
+    status.info(f"@{username}: Videoliste wird geladen …")
+    urls = list_video_urls(username, opts, limit)
+    total = len(urls)
+    if total == 0:
+        raise RuntimeError("Keine Videos gefunden (Account privat, leer oder geblockt).")
+
+    state = {"done": 0, "last": 0.0}
+
+    def hook(d):
+        if d["status"] == "downloading":
+            now = time.time()
+            if now - state["last"] > 0.4:  # dient auch dazu, dass Stop schnell greift
+                state["last"] = now
+                got = d.get("downloaded_bytes")
+                size = d.get("total_bytes") or d.get("total_bytes_estimate")
+                pct = f" – {got / size * 100:.0f}%" if got and size else ""
+                status.info(f"@{username}: Video {state['done'] + 1} / {total}{pct}")
+        elif d["status"] == "finished":
+            state["done"] += 1
+            set_progress(bar, state["done"] / total, f"{state['done']} von {total} Videos geladen")
+            status.info(f"@{username}: {state['done']} / {total} Videos heruntergeladen")
+            gallery.add(d["filename"])
+
+    dl_opts = {
+        **opts,
+        "outtmpl": str(folder / f"{username}_%(upload_date)s_%(id)s.%(ext)s"),
+        "download_archive": str(folder / ".archive.txt"),
+        "progress_hooks": [hook],
+        "format": "best[vcodec~='^(h264|avc)']/best",
+    }
+    with yt_dlp.YoutubeDL(dl_opts) as ydl:
+        ydl.download(urls)
+    return total, state["done"], folder, state

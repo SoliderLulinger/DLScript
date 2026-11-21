@@ -1,0 +1,9 @@
+venv/
+__pycache__/
+downloads/
+settings.json
+cookies.txt
+backup/
+update/applied/
+update/*.zip
+*.pyc

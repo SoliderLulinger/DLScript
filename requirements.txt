@@ -1,0 +1,10 @@
+# Abhängigkeiten für downloader.py (TikTok-Downloader)
+streamlit>=1.45
+yt-dlp>=2024.8.6
+gallery-dl>=1.28
+pillow>=10.0
+requests>=2.31
+
+# Nur für die ältere app.py (Account-Indexer), sonst nicht nötig:
+# TikTokApi>=6.3.0
+# playwright>=1.44

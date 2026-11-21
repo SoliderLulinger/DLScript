@@ -1,0 +1,103 @@
+# Änderungsprotokoll
+
+## 1.0-beta (2026-11-17)
+- **Alle KI-Funktionen entfernt:** KI-Server und Modelle, automatische Bewertung (I2V, Ref2Video, Ganzkörper,
+  Bewegung, Identität), Tags, Screenshots, Ref2Video-Prompt und Ideen, Aussehens-Zusammenfassung, Chat über die
+  Person, `prompts.json` samt Sicherheitsregeln. Es werden keine Daten mehr an ein Modell gesendet.
+- Bleibt: Downloads (TikTok, Cyberdrop/Turbo/Bunkr, Gelbooru), Zielordner-Auswahl, Cookies, Download-Verlauf,
+  Galerie mit verzögertem Laden der Videos, dunkles Design, Update-System, Versionsanzeige.
+- **Eigene Markierungen:** 👍 👎 ⭐ gehen jetzt bei jedem Video und Bild (nicht nur bei KI-bewertetem), gespeichert in
+  `markierungen.json` je Ordner. Filter (Markiert/Unmarkiert, Typ, ⭐/👍/👎/ohne 👎) und Sortierung (Favoriten
+  zuerst, Neueste, Ohne Markierung zuerst). "Nur markiertes Material laden".
+- Rubriken neu nummeriert: 1 Download · 2 Cookies · 3 Medien laden · 4 Download-Verlauf.
+- Aus älteren Versionen werden deine 👍 👎 ⭐ übernommen; alte Ordner `screenshots_ai_checked` und `ref2video_auswahl`
+  bleiben unangetastet, werden aber ausgeblendet. `update.py` verschiebt `prompts.json` ins Backup, alte KI-Einstellungen
+  fallen aus `settings.json` heraus.
+- `opencv-python-headless` wird nicht mehr gebraucht (Installation schlanker).
+- Mehrere Update-Zips werden nach Version (alt → neu) angewendet.
+
+## 0.12.1-beta (2026-11-13)
+- **Ein Video ist immer dabei (für die Bewegung):** Bei der Auswahl zur Idee wird immer mindestens ein Video vorgeschlagen.
+- Geladene und angehakte Videos, die noch **nicht bewertet** sind, werden jetzt mitgeprüft (das Modell sieht drei Bilder daraus) und können vorgeschlagen werden. Früher wurden sie übersprungen.
+- Enthält die gewählte Quelle kein Video (z. B. nur Bilder manuell bewertet), nimmt das Programm ein Video aus dem übrigen geladenen Material derselben Person und weist darauf hin. 👎-Videos werden nie genommen.
+- Gibt es überhaupt kein Video, erscheint eine deutliche Warnung.
+
+## 0.12-beta (2026-11-13)
+- **Identität zuerst:** Die Auswahl für den Ref2Video-Prompt enthält jetzt immer mindestens 2 Bilder mit klar erkennbarem Gesicht (`face_clear`), bevorzugt aus verschiedenen Videos. Sie stehen vorn (= `<Picture 1>` und `<Picture 2>`). Die Kandidatenliste wird dafür gezielt um Gesichtsbilder ergänzt, auch wenn sie nicht zur Idee passen.
+- Gibt es im gewählten Material weniger als 2 solche Bilder, erscheint eine deutliche Warnung (mit Anzahl) statt einer stillen Auswahl ohne Gesicht.
+
+## 0.11.4-beta (2026-11-13)
+- update.py: Liegen mehrere Update-Zips im Ordner `update`, werden sie jetzt nach der enthaltenen Version angewendet (alt → neu), sodass nie eine ältere Datei eine neuere überschreibt. Eigene `zusatzregeln` in prompts.json bleiben erhalten.
+- Gesamtprüfung: Komplettpaket frisch entpackt und gestartet, Update-Ablauf mit mehreren Zips simuliert, alle Tests grün.
+
+## 0.11.3-beta (2026-11-13)
+- Schutz gegen unvollständige Updates: Ist `tt_core.py` älter als `downloader.py` (z. B. Fehler "generate_ref2video_prompt() takes from 3 to 4 positional arguments"), zeigt das Programm jetzt einen klaren Hinweis samt Pfad der geladenen Datei statt einer Fehlermeldung mitten im Ablauf.
+
+## 0.11.2-beta (2026-11-13)
+- Fix: Spielt man ein Update ein, während das Programm läuft, lädt Streamlit nur `downloader.py` neu, nicht `tt_core.py`. Das führte zu Fehlern wie `module 'tt_core' has no attribute 'BEST_SOURCES'`. Jetzt erkennt das Programm den Versionsunterschied und zeigt die Anweisung "komplett neu starten" statt eines Fehlers. Update-Regel: **nach jedem Update das Programm einmal neu starten.**
+
+## 0.11.1-beta (2026-11-13)
+- Rubrik 7: Auswahl "Material für die Idee" – es gilt immer genau EINE Quelle: ✋ von mir manuell bewertet (👍/⭐), 🤖 von der KI bewertet (Standard) oder ✔ aktuell zum Analysieren ausgewählt. Darunter steht, wie viele Dateien die Quelle enthält. Die Wahl wird gespeichert. 👎-Dateien werden weiterhin nie vorgeschlagen.
+
+## 0.11-beta (2026-11-13)
+- **Ref2Video-Prompt im MiniMax-H3-Format (REF2VA):** Der Prompt aus der Idee wird jetzt genau in den sechs Abschnitten ausgegeben: `subject_definitions`, `summary`, `retention_analysis`, `detailed_description`, `overall_soundscape`, `non_diegetic_music`. Referenzen heißen `<Picture N>` (die gezeigten Bilder von links nach rechts) und `<Video N>`; die Person ist `<Subject 1>`. Schnitte als `[Shot 2] At 00:04.500 – …`.
+- `subject_definitions` und `retention_analysis` schreibt das Programm selbst aus den ausgewählten Referenzen (Gesicht/Ganzkörper → `fully_preserved`/`partially_preserved`, Videos → `weak_reference`); das Modell liefert Zusammenfassung, Shots, Geräusche und Musik (nur auf Wunsch, sonst `none`). Ungültige Schnittzeiten werden automatisch korrigiert.
+- Neu in Rubrik 7: "Länge des Zielvideos (Sekunden)" für die Schnittzeiten. Kein negativer Prompt mehr (H3 kennt ihn nicht).
+- `prompts.json`: `prompt_template` neu (zusätzliche Platzhalter {pictures} {videos} {duration}). Beim Update bleiben eigene `zusatzregeln` erhalten; die alte Datei liegt im Update-Backup.
+- **Erneut bewerten:** Nur die angehakten Dateien werden neu bewertet und nur ihre alte Bewertung ersetzt. Die alten Screenshots genau dieses Videos werden gelöscht, alle anderen Dateien bleiben unberührt. Scheitert die Neubewertung (z. B. Serverfehler), bleibt die alte Bewertung erhalten. 👍/👎/⭐ bleiben erhalten.
+
+## 0.10.3-beta (2026-11-13)
+- Fix: Unlesbare Schrift und weiße Felder, solange das dunkle Design noch nicht aktiv war (Programm nach dem Update nicht neu gestartet). Die dunklen Farben werden jetzt nur noch angewendet, wenn das dunkle Theme wirklich läuft; sonst bleibt die Oberfläche hell und gut lesbar.
+- Eingabefelder, Zahlenfelder und Auswahlfelder im dunklen Design vollständig dunkel.
+
+## 0.10.2-beta (2026-11-13)
+- Neues dunkles, modernes Design (Violett/Blau-Verlauf, Glas-Karten, leuchtende Buttons, dunkle Eingabefelder) statt Standard-Weiß.
+- Das Design wird in `.streamlit/config.toml` eingetragen (Start-Skripte und – bei Updates – das Programm selbst). Nach dem ersten Start mit dieser Version erscheint einmalig der Hinweis, das Programm **einmal neu zu starten**.
+- Wer wieder hell möchte: den Block `[theme]` in `.streamlit/config.toml` löschen und `base = "light"` eintragen.
+
+## 0.10.1-beta (2026-11-13)
+- Token-Budget für alle KI-Aufrufe: Eine zentrale "Kontextlänge (Tokens)" unter "3 · KI-Server" (Standard 16384, gilt auch für den Chat). Die Antwortlänge (max_tokens) wird je Aufruf so berechnet, dass Anweisung, Bilder und Antwort sicher in den Kontext passen.
+- Bei LM Studio liest das Tool die tatsächlich geladene Kontextlänge aus und rechnet nie mit mehr; "Modell-Test" zeigt beides und warnt bei Abweichung.
+- Antwortlimits deutlich höher: Bildbewertung 1200, Auswahl nach Idee 700, Aussehen 1500, Prompt-Erzeugung 2000, Chat 2500. Denkmodus an: mindestens 6000 für die Gedanken (soweit der Kontext reicht).
+- Ollama: `num_ctx` und `num_predict` werden mitgeschickt (sonst gilt dort ein kleiner Standardkontext).
+- Zu viele Bilder für den Kontext (Video-Passung): automatisch Wiederholung mit nur einem Bild.
+
+## 0.10-beta (2026-11-13)
+- Manuelle Korrektur: unter jedem bewerteten Medium der Galerie 👍 (gut), 👎 (schlecht) und ⭐ (Favorit). Nochmal klicken nimmt es zurück.
+- 👎-Medien werden bei "Passende Ref2Video-Beispiele" nie vorgeschlagen; 👍 und ⭐ werden bevorzugt (⭐ stärker). Das Urteil gilt für die ganze Datei.
+- Filter: "⭐ Favorit", "👍 Gut", "👎 Schlecht", "Ohne 👎". Sortierung "Bewertung" berücksichtigt das Urteil.
+- Die Urteile stehen in `ratings.json` und bleiben bei Neubewertung erhalten.
+
+## 0.9.2-beta (2026-11-13)
+- Keine Protokolldateien mehr: entfernt wurden `ref2video_prompts.txt`, `update_log.txt` und `bewertung.txt`. Der Download-Verlauf liegt nur noch im Arbeitsspeicher (keine `download_verlauf.json`).
+
+## 0.9.1-beta (2026-11-13) – Fehlerbehebung
+- Behoben: Nach "Medien laden" blieben Person-Auswahl und "Passende Ref2Video-Beispiele" bis zum nächsten Klick veraltet bzw. gesperrt. Laden läuft jetzt vor dem Neuaufbau der Seite.
+- Behoben: Zähler und Button "N ausgewählte Medien bewerten" hinkten beim Ankreuzen einen Klick hinterher bzw. blieben gesperrt.
+- Behoben: "Auswahl speichern" war nach dem Finden der Beispiele erst nach einem weiteren Klick aktiv. Die Knöpfe zeigen jetzt stattdessen einen Hinweis, wenn etwas fehlt.
+- Die Personenliste in Rubrik 7 ergibt sich aus den Ordnern der geladenen Dateien (nicht aus Bewertungen) und ist damit nie veraltet.
+- Robuster: beschädigte oder falsch aufgebaute `download_verlauf.json` / `ref2video_ideen.json` stürzen die App nicht mehr ab; Konsolenausgabe stürzt auch bei exotischer Windows-Codepage nie ab.
+- Geprüft: fehlende/kaputte `prompts.json` (klare Fehlermeldung bei Bewerten, Auswahl, Chat), leere/fehlende Ordner, Dateinamen mit Leerzeichen und Umlauten, kaputte `ratings.json`, Filter ohne Treffer, Ideen mit fehlenden Dateien.
+
+## 0.9-beta (2026-11-13)
+- Neue GUI: Karten-Optik, Farbverlauf-Titel mit Versions-Badge, Ablauf-Chips, moderne Buttons, Eingaben und Fortschrittsbalken, Akzentfarbe Indigo (Theme wird von den Start-Skripten in `.streamlit/config.toml` ergänzt).
+- Galerie: "🔎 Filter & Sortierung" (Bewertung, Typ, Eigenschaften, Tag; Sortierung nach Bewertung, Neueste, Unbewertete zuerst). "Alle auswählen" und "Nur unbewertete" gelten für die angezeigten Medien.
+- Gespeicherte Ideen (Rubrik 7): Idee, gefundene Bilder/Videos und Prompt mit Namen speichern, laden, löschen (`ref2video_ideen.json` im Zielordner).
+- Rubrik 8 "Download-Verlauf": alle Downloads mit Datum, Ziel, Anzahl; "Nur Neues nachladen" mit einem Klick.
+- prompts.json-Status: in Rubrik 3 steht je Anweisung Wortzahl und Status.
+
+## 0.8.2-beta (2026-11-13)
+- Alle KI-Anweisungen (Bewertung, Chat, Aussehen, Ref2Video-Prompt, Auswahl nach Idee) stehen vollständig in `prompts.json`, nicht mehr im Code. Als Zeilenlisten, gut lesbar.
+- Prüfung beim Start und bei Änderung: Meldung in Konsole und GUI; fehlende/fehlerhafte Datei oder fehlende Platzhalter führen zu einer klaren Fehlermeldung.
+- Im Code bleibt nur der kurze Grundregel-Block, der immer angehängt wird.
+
+## 0.8.1-beta (2026-11-13)
+- Schon bewertete Dateien werden beim Bewerten übersprungen (kein KI-Aufruf), solange "Bereits bewertete Dateien neu bewerten" aus ist. Kennt eine Bewertung neue Tags noch nicht, gibt es einen Hinweis.
+- Der Ordner `pics` wird nicht mehr automatisch mitgenommen: er erscheint als eigener Ordner (🖼) in Rubrik 6 und wird nur bewertet/geladen, wenn er angehakt ist (oder "Auch Unterordner wählen" aktiv ist). Gilt auch für `scan_and_rate`.
+
+## 0.8-beta (2026-11-13)
+- Versionsnummer: Datei `version.txt`, Anzeige in Konsole und oben links in der GUI.
+- Download-Zielordner per Ordnerstruktur (alle Quellen außer TikTok).
+- Beste Ref2Video-Beispiele nach Idee statt nach Tags (Modell prüft Kandidaten gegen die Idee).
+- Anpassung an Reasoning-Modelle (Qwen3): Denkmodus aus, `<think>`-Bereinigung, Modell-Test.
+- Anpassbare KI-Anweisungen in `prompts.json` (feste Grundregeln bleiben im Code).
