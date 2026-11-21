@@ -4,7 +4,7 @@ TikTok Downloader – Oberfläche (Streamlit)
 Die gesamte Logik steckt in tt_core.py (liegt im selben Ordner).
 
 Aufbau (alle Rubriken sind einklappbar):
-  Links:  1 Download · 2 TikTok-Cookies · 3 Medien laden · 4 Download-Verlauf · 5 KI-Server & Screenshots
+  Links:  1 Download · 2 TikTok-Cookies · 3 Medien laden · 4 Download-Verlauf · 5 KI-Server & Screenshots · 6 H3-Prompt
   Rechts: Galerie der Videos und Bilder mit eigenen Markierungen (👍 👎 ⭐)
 
 Start:  python -m streamlit run downloader.py   (oder start_downloader.bat / .sh)
@@ -82,7 +82,7 @@ st.set_page_config(page_title=f"TikTok Downloader v{core.VERSION}", layout="wide
 # Nach einem Update im laufenden Betrieb lädt Streamlit nur diese Datei neu, nicht tt_core.py.
 # Dann passen Versionen nicht zusammen -> klare Anweisung statt Fehlermeldung.
 _disk_version = core._read_version() if hasattr(core, "_read_version") else core.VERSION
-if getattr(core, "CORE_API", 0) < 12:
+if getattr(core, "CORE_API", 0) < 13:
     st.error("⚠️ Die Datei **tt_core.py** ist älter als **downloader.py** – das Update wurde nicht vollständig "
              f"eingespielt. Geladen wurde: `{getattr(core, '__file__', '?')}`. Bitte das Programm schließen und "
              "`tt_core.py` aus dem aktuellen Update bzw. Komplettpaket in genau diesen Ordner kopieren "
@@ -302,6 +302,37 @@ def shot_select_cb(mode: str):
     st.session_state.shot_sel = list(dict.fromkeys(list(st.session_state.shot_sel) + vids))
 
 
+def is_ref(path: str) -> bool:
+    return any(r["path"] == path for r in st.session_state.p_refs)
+
+
+def toggle_ref(path: str, key: str):
+    """Haken '🎬 Für Prompt' (Galerie) oder bei einem Screenshot (Rubrik 6) gesetzt/entfernt."""
+    refs = [r for r in st.session_state.p_refs if r["path"] != path]
+    if st.session_state.get(key):
+        refs.append({"path": path, "kind": core.media_kind(path)})
+    st.session_state.p_refs = refs
+
+
+def ref_move(i: int, d: int):
+    refs = list(st.session_state.p_refs)
+    j = i + d
+    if 0 <= j < len(refs):
+        refs[i], refs[j] = refs[j], refs[i]
+        st.session_state.p_refs = refs
+
+
+def ref_remove(i: int):
+    refs = list(st.session_state.p_refs)
+    if 0 <= i < len(refs):
+        refs.pop(i)
+        st.session_state.p_refs = refs
+
+
+def ref_clear():
+    st.session_state.p_refs = []
+
+
 def ai_test_cb(backend: str, host: str, key: str):
     ok, msg, names = core.ai_test_connection(backend, host, key)
     st.session_state.ai_models = names
@@ -335,6 +366,10 @@ class Gallery:
                     st.session_state[_k] = path in st.session_state.shot_sel
                     st.checkbox("📸 Screenshots", key=_k, on_change=toggle_shot_sel, args=(path,),
                                 help="Video für '5 · KI-Server & Screenshots' auswählen.")
+                _pk = f"pref::{path}"
+                st.session_state[_pk] = is_ref(path)
+                st.checkbox("🎬 Für Prompt", key=_pk, on_change=toggle_ref, args=(path, _pk),
+                            help="Als Referenz für '6 · H3-Prompt' verwenden (Reihenfolge = Reihenfolge der Haken).")
             name = Path(path).name
             st.caption(name if len(name) <= 38 else name[:35] + "…")
         self.count += 1
@@ -360,6 +395,7 @@ st.session_state.setdefault("media_marked_only", False)
 st.session_state.setdefault("incl_sub", False)
 st.session_state.setdefault("shot_sel", [])         # für Screenshots angehakte Videos (Pfade)
 st.session_state.setdefault("ai_models", [])        # Ergebnis des letzten Verbindungstests
+st.session_state.setdefault("p_refs", [])           # Referenzen für den H3-Prompt: {"path", "kind"} in Reihenfolge
 
 
 def refresh_media():
@@ -497,7 +533,7 @@ st.markdown(
     f"<div class='tt-head'><span class='tt-title'>TikTok Downloader</span>"
     f"<span class='tt-ver'>Version {core.VERSION}</span></div>"
     "<div class='tt-flow'><span>1 Quelle laden</span><span>3 Medien laden</span>"
-    "<span>👍 👎 ⭐ markieren</span><span>4 Verlauf</span><span>5 Screenshots</span></div>",
+    "<span>👍 👎 ⭐ markieren</span><span>4 Verlauf</span><span>5 Screenshots</span><span>6 H3-Prompt</span></div>",
     unsafe_allow_html=True)
 _s1, _s2, _ = st.columns([1, 1, 1])
 with _s1:
@@ -813,6 +849,130 @@ with col_left:
                        "requirements.txt installiert (Programm neu starten) oder ffmpeg im PATH einrichten.")
         shots_go = st.button("📸 Screenshots extrahieren", type="primary", use_container_width=True,
                              key="shots_go", disabled=not shot_videos)
+
+    # ---- 6 H3-Prompt (I2V / Ref2Video) -----------------------------------------
+    with st.expander("6 · H3-Prompt (I2V / Ref2Video)", expanded=False):
+        st.caption("Baut mit dem Modell aus Rubrik 5 einen Prompt für MiniMax H3 (DaSiWa MiniMaxH3 Director), "
+                   "immer für 10 Sekunden. Das Modell muss Bilder verstehen können.")
+        _modes = {"I2V (Startbild → Video)": "i2v", "Ref2Video (Referenzen)": "ref"}
+        _sm6 = SAVED.get("h3_mode", "ref")
+        h3_mode = _modes[st.radio("Modus", list(_modes), horizontal=True, key="h3_mode_sel",
+                                  index=list(_modes.values()).index(_sm6) if _sm6 in _modes.values() else 1)]
+        persist(h3_mode=h3_mode)
+        h3_idea = st.text_area("Idee", value=SAVED.get("h3_idea", ""), height=120, key="h3_idea_in",
+                               placeholder="z. B. Sie hält das Produkt in die Kamera, lächelt, dreht sich zur Seite "
+                                           "und zeigt auf das Logo. Helles Studio, ruhige Kamera.",
+                               help="Darf auf Deutsch sein, der Prompt wird auf Englisch geschrieben.")
+        persist(h3_idea=h3_idea)
+
+        # Screenshots auswählen
+        _vids_shots = [p for p in st.session_state.media_list
+                       if core.media_kind(p) == "video" and core.list_shots(p)]
+        st.markdown("**Screenshots auswählen**")
+        if not _vids_shots:
+            st.caption("Noch keine Screenshots: in Rubrik 5 erzeugen. Videos und Bilder hakst du in der Galerie "
+                       "mit '🎬 Für Prompt' an.")
+        else:
+            _pv = st.selectbox("Video", _vids_shots, key="h3_shot_video", format_func=lambda p: Path(p).name)
+            _shots = core.list_shots(_pv)
+            with st.container(height=260, border=True):
+                for _r in range(0, len(_shots), 4):
+                    _cs = st.columns(4)
+                    for _c, _sp in zip(_cs, _shots[_r:_r + 4]):
+                        with _c:
+                            st.image(str(_sp), use_container_width=True)
+                            _sk = f"pshot::{_sp}"
+                            st.session_state[_sk] = is_ref(str(_sp))
+                            st.checkbox(_sp.stem.rsplit("_", 1)[-1], key=_sk, on_change=toggle_ref,
+                                        args=(str(_sp), _sk))
+
+        # Gewählte Referenzen: Reihenfolge, Rolle, Hinweis
+        _refs = st.session_state.p_refs
+        _pics = [r for r in _refs if r["kind"] == "image"]
+        _vds = [r for r in _refs if r["kind"] == "video"]
+        st.markdown(f"**Referenzen** ({len(_pics)} Bilder, {len(_vds)} Videos)")
+        if not _refs:
+            st.caption("Noch nichts gewählt.")
+        _pn = _vn = 0
+        for _i, _r in enumerate(_refs):
+            _isv = _r["kind"] == "video"
+            if _isv:
+                _vn += 1
+                _lab = f"<Video {_vn}>" if h3_mode == "ref" else f"Bewegungsvorlage {_vn}"
+                _roles = list(core.H3_VID_ROLES)
+            else:
+                _pn += 1
+                _lab = (f"<Picture {_pn}>" if (h3_mode == "ref" or _pn == 1) else f"Zusatzbild {_pn - 1}")
+                if h3_mode == "i2v" and _pn == 1:
+                    _lab += " = Startbild"
+                _roles = list(core.H3_PIC_ROLES)
+            with st.container(border=True):
+                _c1, _c2 = st.columns([1, 3])
+                with _c1:
+                    if _isv:
+                        st.caption("🎬 Video")
+                    else:
+                        st.image(_r["path"], use_container_width=True)
+                with _c2:
+                    st.markdown(f"**{_lab}** · {Path(_r['path']).name}")
+                    st.selectbox("Rolle", _roles, key=f"prole::{_r['path']}", label_visibility="collapsed")
+                    st.text_input("Hinweis", key=f"pnote::{_r['path']}", label_visibility="collapsed",
+                                  placeholder="Hinweis (optional), z. B. 'Logo genau übernehmen'")
+                    _b1, _b2, _b3 = st.columns(3)
+                    _b1.button("⬆", key=f"pup::{_i}", on_click=ref_move, args=(_i, -1), use_container_width=True)
+                    _b2.button("⬇", key=f"pdn::{_i}", on_click=ref_move, args=(_i, 1), use_container_width=True)
+                    _b3.button("✕", key=f"prm::{_i}", on_click=ref_remove, args=(_i,), use_container_width=True)
+        if _refs:
+            st.button("Alle Referenzen entfernen", on_click=ref_clear, key="pclear", use_container_width=True)
+
+        st.markdown("**Optionen**")
+        _o1, _o2 = st.columns(2)
+        h3_shots = _o1.selectbox("Schnitte", ["Auto", "1", "2", "3", "4", "5"], key="h3_shots",
+                                 help="Auto: eine durchgehende Einstellung, außer die Idee verlangt Schnitte.")
+        h3_ctx = _o2.number_input("Kontextlänge (Tokens)", 4096, 131072, int(SAVED.get("h3_ctx", 16384)),
+                                  step=4096, key="h3_ctx_in",
+                                  help="Muss zum geladenen Modell passen (bei LM Studio die dort eingestellte Länge).")
+        persist(h3_ctx=int(h3_ctx))
+        _o3, _o4 = st.columns(2)
+        h3_music = _o3.checkbox("Hintergrundmusik", value=bool(SAVED.get("h3_music", True)), key="h3_music")
+        h3_dialog = _o4.checkbox("Gesprochener Text", value=bool(SAVED.get("h3_dialog", False)), key="h3_dialog",
+                                 help="Nur wenn die Idee den Text enthält, z. B. Sie sagt: \"Jetzt neu!\"")
+        persist(h3_music=h3_music, h3_dialog=h3_dialog)
+        for _e in core.h3_check(h3_mode, _pics, _vds):
+            st.warning(_e)
+        h3_go = st.button("✨ Prompt erstellen", type="primary", use_container_width=True, key="h3_go",
+                          disabled=bool(core.h3_check(h3_mode, _pics, _vds)) or not h3_idea.strip())
+        if h3_go:
+            _P = [{"path": r["path"], "role": st.session_state.get(f"prole::{r['path']}"),
+                   "note": st.session_state.get(f"pnote::{r['path']}", "")} for r in _pics]
+            _V = [{"path": r["path"], "role": st.session_state.get(f"prole::{r['path']}"),
+                   "note": st.session_state.get(f"pnote::{r['path']}", "")} for r in _vds]
+            if h3_mode == "i2v" and _P:
+                _P[0]["role"] = "Startbild (erstes Bild)"
+            with st.spinner("Das Modell schreibt den Prompt … (lokal kann das einige Minuten dauern)"):
+                try:
+                    _res = core.build_h3_prompt(
+                        h3_mode, h3_idea, _P, _V,
+                        {"backend": ai_backend, "host": ai_host, "key": ai_key, "model": ai_model, "ctx": int(h3_ctx)},
+                        shots=h3_shots, music=h3_music, dialogue=h3_dialog)
+                    _res["file"] = str(core.save_h3_prompt(h3_mode, h3_idea, _res))
+                    _res["mode"] = h3_mode
+                    st.session_state.h3_result = _res
+                    st.session_state.h3_out = _res["prompt"]
+                except RuntimeError as e:
+                    st.error(str(e))
+        _res = st.session_state.get("h3_result")
+        if _res:
+            st.markdown("**Ergebnis**")
+            st.text_area("Prompt", key="h3_out", height=360,
+                         help="Kann hier noch bearbeitet werden. Gespeichert ist die Fassung des Modells.")
+            for _w in _res["warnings"]:
+                st.warning(_w)
+            st.download_button("⬇ Prompt als .txt", st.session_state.get("h3_out", _res["prompt"]),
+                               file_name=Path(_res["file"]).name, use_container_width=True, key="h3_dl")
+            st.caption("Gespeichert: " + rel(_res["file"]) + " (dazu eine Datei mit der Referenz-Reihenfolge)")
+            st.markdown("**In dieser Reihenfolge in DaSiWa laden:**")
+            st.markdown("\n".join(f"- `{_l}` {Path(_p).name}" for _l, _p in _res["refs"]))
 
 # Meldung zum Laden von Material (das Laden selbst passiert im Callback load_cb)
 _lm = st.session_state.pop("load_msg", None)

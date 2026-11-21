@@ -1,5 +1,20 @@
 # Änderungsprotokoll
 
+## 1.2-beta (2026-11-21)
+- **Neue Rubrik 6 · H3-Prompt (I2V / Ref2Video):** Idee formulieren, Referenzen wählen, das Modell aus Rubrik 5 schreibt
+  einen Prompt für MiniMax H3 (DaSiWa MiniMaxH3 Director), immer für 10 Sekunden.
+  - Format nach den offiziellen MiniMax-Guides, auf die die DaSiWa-Anleitung verweist: I2VA mit Ausrichtungszeile
+    und `integrated_multimodal_description` / `overall_soundscape` / `non_diegetic_music`; REF2VA mit den sechs
+    Abschnitten, `<Subject N>`, `<Picture N>`, `<Video N>`, Retention-Markern und `[Shot N] At MM:SS.mmm`.
+  - Referenzen: Haken "🎬 Für Prompt" unter Bildern und Videos in der Galerie, dazu Screenshots aus Rubrik 5 direkt
+    in Rubrik 6 anhaken. Reihenfolge per ⬆ ⬇ (= Nummer `<Picture N>`), Rolle je Referenz (Person, Produkt/Logo,
+    Outfit, Ort, Pose, Stil, Startbild; bei Videos Bewegung, Kamera/Tempo, Person) und optionaler Hinweis.
+  - Das Modell bekommt die Bilder (verkleinert) und je Video drei Bilder daraus.
+  - Prüfung: Grenzen (max. 9 Bilder, 3 Videos, 12 Dateien), Videolängen (2–15 s, zusammen 15 s), fehlende Felder,
+    ungültige Schnittzeiten, unbekannte Labels. Hinweise für die VBVR-Reasoning-LoRA (klare, physikalisch plausible
+    Abläufe) sind in der Anweisung an das Modell enthalten.
+  - Ergebnis bearbeitbar, als .txt herunterladbar und gespeichert in `h3_prompts/` samt Referenz-Reihenfolge.
+
 ## 1.1-beta (2026-11-21)
 - **Neue Rubrik 5 · KI-Server & Screenshots.**
   - KI-Server einbinden: lokaler Ollama, lokaler LM Studio oder ein Dienst mit API-Key (OpenAI-kompatibel, Adresse frei

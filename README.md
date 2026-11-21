@@ -1,12 +1,13 @@
-# TikTok Downloader (Version 1.1-beta)
+# TikTok Downloader (Version 1.2-beta)
 
 Lädt Videos von TikTok-Accounts (yt-dlp) sowie Alben und Suchen von Cyberdrop, Turbo, Bunkr
 und Gelbooru (gallery-dl) herunter, zeigt sie in einer Galerie und lässt dich sie selbst mit
 👍 (gut), 👎 (schlecht) und ⭐ (Favorit) markieren, filtern und sortieren.
 
-**KI:** In Rubrik 5 lässt sich ein KI-Server (Ollama, LM Studio oder API-Key) einbinden und testen.
-Bisher wird nichts an ein Modell gesendet: keine automatische Bewertung, kein Chat, keine Prompts.
-Rubrik 5 extrahiert außerdem Screenshots aus Videos.
+**KI:** In Rubrik 5 lässt sich ein KI-Server (Ollama, LM Studio oder API-Key) einbinden und testen;
+Rubrik 5 extrahiert außerdem Screenshots aus Videos. Rubrik 6 schickt die von dir gewählten Bilder und Videobilder
+samt Idee an dieses Modell und lässt einen MiniMax-H3-Prompt (I2V oder Ref2Video) schreiben. Sonst wird nichts
+gesendet.
 
 ## Schnellstart
 
@@ -30,6 +31,7 @@ tiktok-tool/
 ├── requirements.txt       Benötigte Pakete
 ├── start_downloader.bat   Starter (Windows)   ·   start_downloader.sh (macOS/Linux)
 ├── update.py / update.bat Einspielen von Updates (siehe unten)
+├── h3_prompts/            Erstellte H3-Prompts (Rubrik 6), wird nie überschrieben
 ├── settings.json          Wird automatisch angelegt (Zielordner, Spaltenbreite, Cookies …)
 ├── .streamlit/config.toml Dunkles Design
 ├── venv/                  Wird automatisch angelegt (NICHT kopieren)
@@ -62,6 +64,10 @@ der App ändern. Das Tool legt keine Protokoll- oder Log-Dateien an.
    (oder "Alle angezeigten / Alle geladenen") und "Screenshots extrahieren" klicken. Pro Video entstehen n Bilder
    in gleichem zeitlichem Abstand (20-s-Video, n=10: alle 2 s) in `<Ordnername>_Screenshots/` im Ordner des Videos,
    benannt `<Videoname>_01.jpg` …
+6. **H3-Prompt:** Modus wählen (I2V oder Ref2Video), Idee schreiben, Referenzen anhaken ("🎬 Für Prompt" in der
+   Galerie oder Screenshots direkt in Rubrik 6), Reihenfolge und Rolle festlegen, "Prompt erstellen". Das Modell
+   muss Bilder verstehen (z. B. Qwen2.5-VL, Gemma 3). Der Prompt wird in `h3_prompts/` gespeichert, dazu die
+   Reihenfolge, in der die Referenzen in DaSiWa geladen werden müssen.
 
 Die Regler "Breite der linken Spalte" und "Höhe der Galerie" werden gespeichert. Videos laden und
 spielen nur, solange sie im sichtbaren Bereich sind.

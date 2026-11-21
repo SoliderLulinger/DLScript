@@ -48,7 +48,7 @@ def _read_version() -> str:
 
 
 VERSION = _read_version()  # steht in der Datei version.txt im Programmordner
-CORE_API = 12  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
+CORE_API = 13  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
 def _say(msg: str) -> None:
     """Konsolenausgabe, die auch bei exotischer Windows-Codepage nie abstürzt."""
     try:
@@ -898,3 +898,353 @@ def extract_screenshots(video, n: int, overwrite: bool = False) -> list[Path]:
             raise RuntimeError(f"Screenshot bei {t:.1f} s wurde nicht erzeugt.")
         made.append(dest)
     return made
+
+
+# ==========================================================================
+# 7. Rubrik 6: MiniMax-H3-Prompt (I2V / Ref2Video) aus Idee + Referenzen
+# ==========================================================================
+# Regeln nach den offiziellen MiniMax-Guides (VIDEO_PROMPT_WRITING_GUIDE_base_en / _ref_en), auf die die
+# DaSiWa-Anleitung docs/minimax_h3_director.md für die Prompt-Syntax verweist.
+H3_DURATION = 10.0  # alle Zielvideos sind 10 Sekunden lang
+H3_LIMITS = {"pictures": 9, "videos": 3, "files": 12, "video_min": 2.0, "video_max": 15.0, "video_total": 15.0}
+H3_PROMPT_DIR = BASE_DIR / "h3_prompts"
+
+# Rolle einer Referenz -> (Beschreibung für das Modell, vorgeschlagener Retention-Marker)
+H3_PIC_ROLES = {
+    "Person (Identität)": ("identity of the person: face, hair, body type, skin tone", "fully_preserved"),
+    "Produkt / Logo": ("the product or logo: exact shape, colors, label and on-screen text", "fully_preserved"),
+    "Outfit / Kleidung": ("clothing and accessories only", "partially_preserved"),
+    "Ort / Hintergrund": ("location, room layout and light direction, not the people", "partially_preserved"),
+    "Pose": ("posture only, not identity", "attribute_transfer"),
+    "Stil / Licht / Farbe": ("overall look, color grading and lighting mood only", "weak_reference"),
+    "Startbild (erstes Bild)": ("concrete frame anchor: the target video begins from this exact frame", "fully_preserved"),
+}
+H3_VID_ROLES = {
+    "Bewegung / Aktion": ("the motion and action performed in the clip, transferred to the subject", "attribute_transfer"),
+    "Kamera / Schnitt / Tempo": ("camera movement, cuts, rhythm and pacing of the whole clip", "weak_reference"),
+    "Person aus dem Video": ("the person visible in the clip (appearance)", "partially_preserved"),
+}
+
+H3_RULES_COMMON = """You are an expert prompt writer for the MiniMax H3 video model (used in ComfyUI through the
+DaSiWa MiniMaxH3 Director). You turn the user's IDEA and the attached reference images into ONE finished prompt.
+The target video is ALWAYS exactly 10 seconds long (00:00.000 to 00:10.000). The videos are marketing clips.
+
+General rules (official MiniMax guide):
+- Write everything in English. Only dialogue/lyrics inside <d>[Language] ...</d> and visible on-screen text
+  (in English double quotes, verbatim) keep their original language.
+- [Shot 1] has NO timestamp. Later shots: "[Shot N] At MM:SS.mmm, the camera cuts to ...". Timestamps strictly
+  increase and stay below 00:10.000. A cut must add new information (subject, space, state, viewpoint, time);
+  for a mere change of distance or angle use camera motion instead. No dissolves, fades or wipes unless asked.
+- Camera vocabulary: Zoom In/Out, Push In/Pull Out, Pan Left/Right, Truck Left/Right, Tilt Up/Down,
+  Pedestal Up/Down, Arc Shot, Tracking Shot, Static Shot, Shake Slightly/Strongly, POV, Roll. Amplitude only as
+  "with small amplitude"/"with large amplitude", speed only as "at slow speed"/"at fast speed"; written as
+  natural sentences, not as tags at the end.
+- Every detail must be visible or audible. Keep identity, clothing, colors, key objects and spatial
+  relationships consistent across shots.
+- Speakers get stable IDs (S1), (S2) at their first vocal event; describe identity, pitch, timbre and rate
+  OUTSIDE <d>. Inside <d> only the language tag and the exact words. No speech unless the idea asks for it.
+- non_diegetic_music: instrumentation, tempo, rhythm, dynamic development, no mood words. "N/A" if no music.
+- overall_soundscape: ambience, physical action sounds and non-verbal human sounds of the whole video, no
+  dialogue.
+- The workflow uses the VBVR video-reasoning LoRA: describe actions as physically plausible, causal sequences
+  with clear timing (what moves where, how fast, what reacts), and keep the camera stable unless motion is asked.
+- Never describe nudity or sexual content, and never describe people as younger than they are.
+- Describe only what the references actually show plus what the idea asks for; do not invent brand names.
+- Output ONLY the finished prompt: no explanations, no markdown, no code fences, no headings other than the
+  required field names followed by a colon."""
+
+H3_RULES_I2V = """MODE: I2VA (image to video). <Picture 1> is the actual first frame at 0.00 s.
+Output exactly this layout:
+Line 1: At 0.00 seconds, <Picture 1> (from [Shot 1]) is fully referenced.
+(one blank line)
+integrated_multimodal_description: [Shot 1] <visual style taken from the image, e.g. Live-action, cinematic>,
+  ... establish subjects, composition and scene anchors of <Picture 1>, then action onset -> continuous
+  development -> result or reaction, until 00:10.000. Optional later shots with timestamps.
+(blank line)
+overall_soundscape: 1-4 sentences.
+(blank line)
+non_diegetic_music: 1-3 sentences or N/A.
+Additional images (if any) are NOT referenced with labels; they only show the person, product or motion idea
+so you can describe it correctly."""
+
+H3_RULES_REF = """MODE: REF2VA (reference to video). Output exactly six fields in this order, each starting on a new
+line with the field name and a colon:
+subject_definitions:
+summary:
+retention_analysis:
+detailed_description:
+overall_soundscape:
+non_diegetic_music:
+
+- subject_definitions: one line per trackable item. <Subject N> is reusable visible content (person, product,
+  clothing, location, style, action) and cites the file it comes from, e.g. "<Subject 1> is the woman in
+  <Picture 1> and <Picture 2> with ...". <Picture N> gets its OWN line only if it is a frame anchor (first frame /
+  keyframe). <Video N> gets its own line only for whole-video relationships (camera, cuts, rhythm); a person or
+  action taken from a video is still a <Subject N>.
+- summary: one short paragraph starting with the bracketed task type, e.g. "[reference generation]" or
+  "[reference generation + keyframe completion]" when a picture is a frame anchor. Use only labels defined above.
+- retention_analysis: one line per label: "<Subject 1> (appears in [Shot 1], [Shot 2]): fully_preserved - ...".
+  Markers: fully_preserved, partially_preserved, attribute_transfer, weak_reference. No (Sx) here. New actions
+  are not fidelity losses.
+- detailed_description: start with one or two sentences setting the style BEFORE [Shot 1], then shot by shot in
+  playback order with the labels where they take effect (composition, appearance and position, environment and
+  lighting, actions, camera movement, current sound). A frame anchor is cited naturally ("the shot begins from
+  <Picture 1>"). Describe referenced traits at the first clear appearance, then just reuse the label. About
+  350-500 English words for this field. Distinguish target time ("At 00:05.000") from reference time ("near
+  00:02.400 in <Video 1>").
+- Use ONLY the labels listed in the reference table; never introduce new <Picture>/<Video>/<Audio> labels."""
+
+H3_FIELDS_I2V = ["integrated_multimodal_description", "overall_soundscape", "non_diegetic_music"]
+H3_FIELDS_REF = ["subject_definitions", "summary", "retention_analysis", "detailed_description",
+                 "overall_soundscape", "non_diegetic_music"]
+
+
+def _img_b64(path, max_side: int = 768) -> str:
+    """Bild verkleinert als JPEG-Base64 (spart Tokens und Upload)."""
+    import base64
+    from PIL import Image
+    with Image.open(path) as im:
+        im = im.convert("RGB")
+        im.thumbnail((max_side, max_side))
+        buf = BytesIO()
+        im.save(buf, "JPEG", quality=85)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def video_preview_frames(video, k: int = 3) -> list[Path]:
+    """k Vorschaubilder eines Videos für das Modell: vorhandene Screenshots (gleichmäßig ausgewählt), sonst
+    k frische Bilder in einen temporären Ordner (der Screenshot-Ordner wird dafür nicht angefasst)."""
+    shots = list_shots(video)
+    if shots:
+        if len(shots) <= k:
+            return shots
+        return [shots[int((i + 0.5) * len(shots) / k)] for i in range(k)]
+    import tempfile
+    ffmpeg = find_ffmpeg()
+    dur = video_duration(video, ffmpeg) if ffmpeg else 0.0
+    if not ffmpeg or dur <= 0:
+        return []
+    tmp = Path(tempfile.mkdtemp(prefix="h3prev_"))
+    out = []
+    for i, t in enumerate(shot_times(dur, k), start=1):
+        dest = tmp / f"prev_{i}.jpg"
+        try:
+            subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{t:.3f}", "-i",
+                            str(video), "-frames:v", "1", "-q:v", "3", str(dest)],
+                           capture_output=True, timeout=120, check=True)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if dest.is_file():
+            out.append(dest)
+    return out
+
+
+def ai_chat(backend: str, host: str, api_key: str, model: str, system: str, text: str,
+            images: list | None = None, max_tokens: int = 3000, ctx_tokens: int = 16384,
+            timeout: int = 900) -> str:
+    """Eine Anfrage mit Text und Bildern an Ollama, LM Studio oder einen OpenAI-kompatiblen Dienst.
+    Rückgabe: die Antwort als Text. Fehler kommen als RuntimeError mit verständlicher Meldung."""
+    host = (host or "").strip().rstrip("/")
+    if not host or not (model or "").strip():
+        raise RuntimeError("Bitte in Rubrik 5 Adresse und Modell festlegen (Verbindung testen).")
+    imgs = [_img_b64(p) for p in (images or [])]
+    if backend == "Ollama (lokal)":
+        url = host + "/api/chat"
+        user = {"role": "user", "content": text}
+        if imgs:
+            user["images"] = imgs
+        body = {"model": model, "stream": False,
+                "messages": [{"role": "system", "content": system}, user],
+                "options": {"num_ctx": int(ctx_tokens), "num_predict": int(max_tokens), "temperature": 0.6}}
+        headers = {}
+    else:
+        if backend == "LM Studio (lokal)":
+            url = host + ("/chat/completions" if host.endswith("/v1") else "/v1/chat/completions")
+            headers = {}
+        else:
+            if not (api_key or "").strip():
+                raise RuntimeError("Bitte in Rubrik 5 einen API-Key eintragen.")
+            url = host + "/chat/completions"
+            headers = {"Authorization": f"Bearer {api_key.strip()}"}
+        content = [{"type": "text", "text": text}] + [
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b}"}} for b in imgs]
+        body = {"model": model, "max_tokens": int(max_tokens), "temperature": 0.6,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]}
+    try:
+        r = requests.post(url, json=body, headers=headers, timeout=timeout)
+    except requests.RequestException as e:
+        raise RuntimeError(f"Keine Verbindung zu {host}: {e.__class__.__name__}") from e
+    if r.status_code in (401, 403):
+        raise RuntimeError("Der Server lehnt den Zugang ab (API-Key falsch?).")
+    if r.status_code != 200:
+        raise RuntimeError(f"Fehler vom Server (HTTP {r.status_code}): {r.text[:300]}")
+    try:
+        data = r.json()
+        out = (data["message"]["content"] if backend == "Ollama (lokal)"
+               else data["choices"][0]["message"]["content"])
+    except (ValueError, KeyError, IndexError, TypeError) as e:
+        raise RuntimeError("Die Antwort des Servers war nicht lesbar.") from e
+    if isinstance(out, list):  # manche Dienste liefern Inhaltsblöcke
+        out = "".join(x.get("text", "") for x in out if isinstance(x, dict))
+    return out or ""
+
+
+def _clean_answer(text: str) -> str:
+    text = re.sub(r"(?s)<think>.*?</think>", "", text or "")
+    text = re.sub(r"(?s)^.*?</think>", "", text)  # nur schließendes Tag (Denkteil abgeschnitten)
+    text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text.strip())
+    text = re.sub(r"(?m)^\s*(?:\*\*|#+\s*)([a-z_]+)(?:\*\*)?\s*:", r"\1:", text)  # **field**: / ## field:
+    return text.strip()
+
+
+def h3_ref_table(mode: str, pictures: list, videos: list) -> tuple[str, list[str]]:
+    """Referenztabelle für das Modell. pictures/videos: Listen von dicts {path, role, note}.
+    Rückgabe: (Text, Labels in Reihenfolge)."""
+    lines, labels = [], []
+    for i, p in enumerate(pictures, start=1):
+        desc, ret = H3_PIC_ROLES.get(p.get("role"), ("", "partially_preserved"))
+        lab = f"<Picture {i}>"
+        if mode == "i2v" and i > 1:
+            lab = f"(extra image {i - 1}, no label)"
+        else:
+            labels.append(f"<Picture {i}>")
+        note = f" User note: {p['note'].strip()}" if p.get("note", "").strip() else ""
+        lines.append(f"- {lab} = attached image {i}. Use for: {desc}. Suggested retention: {ret}.{note}")
+    off = len(pictures)
+    for j, v in enumerate(videos, start=1):
+        desc, ret = H3_VID_ROLES.get(v.get("role"), ("", "weak_reference"))
+        n = len(v.get("frames", []))
+        imgs = f"attached images {off + 1}-{off + n}" if n else "no frames available"
+        off += n
+        note = f" User note: {v['note'].strip()}" if v.get("note", "").strip() else ""
+        dur = f", length {v['duration']:.1f} s" if v.get("duration") else ""
+        if mode == "i2v":
+            lines.append(f"- (motion reference {j}, no label; {imgs} are frames from it{dur}). Use for: {desc}.{note}")
+        else:
+            labels.append(f"<Video {j}>")
+            lines.append(f"- <Video {j}> = reference clip ({imgs} are evenly spaced frames from it{dur}). "
+                         f"Use for: {desc}. Suggested retention: {ret}.{note}")
+    return "\n".join(lines) or "- (no references)", labels
+
+
+def h3_check(mode: str, pictures: list, videos: list) -> list[str]:
+    """Grenzen aus der DaSiWa-Anleitung prüfen, bevor das Modell gefragt wird. Rückgabe: Fehlermeldungen."""
+    errs = []
+    if mode == "i2v":
+        if not pictures:
+            errs.append("I2V braucht ein Startbild (Screenshot oder Bild).")
+    else:
+        L = H3_LIMITS
+        if not pictures and not videos:
+            errs.append("Ref2Video braucht mindestens eine Referenz.")
+        if len(pictures) > L["pictures"]:
+            errs.append(f"Höchstens {L['pictures']} Bilder (gewählt: {len(pictures)}).")
+        if len(videos) > L["videos"]:
+            errs.append(f"Höchstens {L['videos']} Videos (gewählt: {len(videos)}).")
+        if len(pictures) + len(videos) > L["files"]:
+            errs.append(f"Höchstens {L['files']} Dateien insgesamt.")
+    return errs
+
+
+def h3_video_warnings(videos: list) -> list[str]:
+    """Hinweise zu Videolängen: jedes Referenzvideo 2–15 s, zusammen höchstens 15 s (sonst in DaSiWa zuschneiden)."""
+    L, out, total = H3_LIMITS, [], 0.0
+    for j, v in enumerate(videos, start=1):
+        d = float(v.get("duration") or 0)
+        total += min(d, L["video_max"]) if d else 0
+        if d and (d < L["video_min"] or d > L["video_max"]):
+            out.append(f"<Video {j}> ist {d:.1f} s lang: in DaSiWa auf {L['video_min']:.0f}–{L['video_max']:.0f} s zuschneiden.")
+    if total > L["video_total"]:
+        out.append(f"Die Videos sind zusammen über {L['video_total']:.0f} s: in DaSiWa so zuschneiden, dass sie "
+                   f"zusammen höchstens {L['video_total']:.0f} s lang sind.")
+    return out
+
+
+def h3_validate(mode: str, prompt: str, labels: list[str]) -> list[str]:
+    """Prüft das Ergebnis: Felder vollständig und in Reihenfolge, Schnittzeiten, nur bekannte Labels."""
+    warn = []
+    fields = H3_FIELDS_I2V if mode == "i2v" else H3_FIELDS_REF
+    pos = []
+    for f in fields:
+        m = re.search(rf"(?m)^{f}:", prompt)
+        if not m:
+            warn.append(f"Feld '{f}' fehlt.")
+        else:
+            pos.append(m.start())
+    if pos != sorted(pos):
+        warn.append("Die Felder stehen nicht in der vorgeschriebenen Reihenfolge.")
+    if re.search(r"\[Shot 1\]\s*At\s+\d", prompt):
+        warn.append("[Shot 1] darf keinen Zeitstempel haben.")
+    last = 0.0
+    for mm, ss in re.findall(r"\[Shot \d+\]\s*At\s+(\d{2}):(\d{2}(?:\.\d+)?)", prompt):
+        t = int(mm) * 60 + float(ss)
+        if t <= last or t >= H3_DURATION:
+            warn.append(f"Schnittzeit {mm}:{ss} ist ungültig (muss steigen und unter 00:10.000 liegen).")
+        last = max(last, t)
+    used = set(re.findall(r"<(?:Picture|Video|Audio) \d+>", prompt))
+    extra = sorted(used - set(labels))
+    if extra:
+        warn.append("Unbekannte Labels im Prompt: " + ", ".join(extra))
+    return warn
+
+
+def build_h3_prompt(mode: str, idea: str, pictures: list, videos: list, ai: dict,
+                    shots: str = "Auto", music: bool = True, dialogue: bool = False) -> dict:
+    """Baut den Prompt. mode: 'i2v' oder 'ref'. pictures/videos: dicts {path, role, note}; ai: backend, host,
+    key, model, ctx. Rückgabe: {prompt, warnings, labels, refs}. Fehler als RuntimeError."""
+    errs = h3_check(mode, pictures, videos)
+    if errs:
+        raise RuntimeError(" ".join(errs))
+    if not (idea or "").strip():
+        raise RuntimeError("Bitte eine Idee formulieren.")
+    if mode == "i2v":
+        pictures = list(pictures)
+    ffmpeg = find_ffmpeg()
+    images = [Path(p["path"]) for p in pictures]
+    vids = []
+    for v in videos:
+        v = dict(v)
+        v["duration"] = video_duration(v["path"], ffmpeg) if ffmpeg else 0.0
+        v["frames"] = video_preview_frames(v["path"], 3)
+        images += v["frames"]
+        vids.append(v)
+    table, labels = h3_ref_table(mode, pictures, vids)
+    shot_txt = ("Choose the number of shots yourself (one continuous shot unless the idea needs cuts)."
+                if shots == "Auto" else f"Use exactly {shots} shot(s).")
+    user = (f"IDEA (may be written in German; write the prompt in English):\n{idea.strip()}\n\n"
+            f"REFERENCE TABLE (attached images in this order):\n{table}\n\n"
+            f"Target duration: 10 seconds. {shot_txt}\n"
+            f"Background music: {'yes, describe it' if music else 'no, write N/A'}.\n"
+            f"Spoken dialogue: {'only if the idea contains it' if dialogue else 'none'}.")
+    system = H3_RULES_COMMON + "\n\n" + (H3_RULES_I2V if mode == "i2v" else H3_RULES_REF)
+    raw = ai_chat(ai.get("backend", ""), ai.get("host", ""), ai.get("key", ""), ai.get("model", ""),
+                  system, user, images, max_tokens=int(ai.get("max_tokens", 3000)),
+                  ctx_tokens=int(ai.get("ctx", 16384)))
+    prompt = _clean_answer(raw)
+    if not prompt:
+        raise RuntimeError("Das Modell hat keinen Text geliefert (Kontextlänge zu klein oder Modell ohne Bildverständnis?).")
+    if mode == "i2v":
+        align = "At 0.00 seconds, <Picture 1> (from [Shot 1]) is fully referenced."
+        prompt = re.sub(r"(?im)^at 0\.00 seconds.*$\n*", "", prompt).strip()
+        prompt = align + "\n\n" + prompt
+        labels = ["<Picture 1>"]
+    if not music:
+        prompt = re.sub(r"(?ms)^non_diegetic_music:.*\Z", "non_diegetic_music: N/A", prompt)
+    warnings = h3_validate(mode, prompt, labels) + h3_video_warnings(vids if mode == "ref" else [])
+    refs = [(f"<Picture {i}>" if (mode == "ref" or i == 1) else f"Zusatzbild {i - 1}", p["path"])
+            for i, p in enumerate(pictures, start=1)]
+    refs += [(f"<Video {j}>" if mode == "ref" else f"Bewegungsvorlage {j}", v["path"])
+             for j, v in enumerate(vids, start=1)]
+    return {"prompt": prompt, "warnings": warnings, "labels": labels, "refs": refs}
+
+
+def save_h3_prompt(mode: str, idea: str, result: dict) -> Path:
+    """Speichert Prompt und Referenz-Reihenfolge nach h3_prompts/<Zeit>_<Modus>.txt (+ _referenzen.txt)."""
+    H3_PROMPT_DIR.mkdir(exist_ok=True)
+    stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    f = H3_PROMPT_DIR / f"{stamp}_{'i2v' if mode == 'i2v' else 'ref2video'}.txt"
+    f.write_text(result["prompt"] + "\n", encoding="utf-8")
+    refs = "\n".join(f"{lab}: {path}" for lab, path in result["refs"])
+    (f.with_name(f.stem + "_referenzen.txt")).write_text(
+        f"Idee:\n{idea.strip()}\n\nReferenzen in dieser Reihenfolge in DaSiWa laden:\n{refs}\n", encoding="utf-8")
+    return f

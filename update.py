@@ -33,7 +33,7 @@ BACKUP_DIR = BASE / "backup"
 
 ALLOWED_EXT = {".py", ".bat", ".sh", ".txt", ".md", ".toml", ".json", ".cfg", ".ini"}
 PROTECTED_DIRS = {"venv", ".venv", "downloads", "backup", "update", ".streamlit",
-                  "__pycache__", ".git"}
+                  "__pycache__", ".git", "h3_prompts"}
 PROTECTED_FILES = {"settings.json", "cookies.txt", "update.bat"}
 IGNORE_IN_UPDATE = {"liesmich.txt", "readme_update.txt"}
 
