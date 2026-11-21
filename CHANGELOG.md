@@ -1,5 +1,20 @@
 # Änderungsprotokoll
 
+## 1.3-beta (2026-11-21)
+- **OpenRouter** als eigene Anbindung in Rubrik 5 (Adresse `https://openrouter.ai/api/v1`, API-Key). Der Key wird
+  geprüft, die Modellliste zeigt nur Modelle mit Bildverständnis, und unter dem Modell steht, ob es Bilder und ganze
+  Videos versteht. Adresse und Key werden je Anbindung getrennt gespeichert.
+- **Rubrik 6 analysiert das Material selbst, bevor der Prompt geschrieben wird:**
+  - Jedes gewählte Bild und Video wird einzeln für seine Rolle beschrieben (Person, Produkt, Outfit, Ort, Pose, Stil;
+    bei Videos zusätzlich Ablauf mit Zeitangaben und Kamera/Schnitte).
+  - Videos gehen als ganzes Video an Modelle, die das können (z. B. bei OpenRouter, bis 20 MB), sonst als 8
+    gleichmäßig verteilte Einzelbilder mit Zeitangaben.
+  - Die Analyse steht unter jeder Referenz, ist bearbeitbar und wird gespeichert (`h3_prompts/analysen.json`),
+    damit nichts doppelt analysiert wird. "🔍 Material analysieren" oder direkt "✨ Prompt erstellen"; "Analysen neu
+    erstellen" erzwingt eine neue Analyse.
+  - Der Prompt wird aus Idee und Analysen geschrieben; die Bilder können zusätzlich mitgeschickt werden (abschaltbar,
+    spart Kosten). Die Analysen stehen auch in der `_referenzen.txt`.
+
 ## 1.2-beta (2026-11-21)
 - **Neue Rubrik 6 · H3-Prompt (I2V / Ref2Video):** Idee formulieren, Referenzen wählen, das Modell aus Rubrik 5 schreibt
   einen Prompt für MiniMax H3 (DaSiWa MiniMaxH3 Director), immer für 10 Sekunden.

@@ -48,7 +48,7 @@ def _read_version() -> str:
 
 
 VERSION = _read_version()  # steht in der Datei version.txt im Programmordner
-CORE_API = 13  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
+CORE_API = 14  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
 def _say(msg: str) -> None:
     """Konsolenausgabe, die auch bei exotischer Windows-Codepage nie abstürzt."""
     try:
@@ -768,28 +768,46 @@ def download_account(username, out_root, cookie_cfg, limit, sleep, bar, status, 
 AI_BACKENDS = {
     "Ollama (lokal)": {"host": "http://localhost:11434", "key": False},
     "LM Studio (lokal)": {"host": "http://localhost:1234", "key": False},
+    "OpenRouter": {"host": "https://openrouter.ai/api/v1", "key": True},
     "API-Key (OpenAI-kompatibel)": {"host": "https://api.openai.com/v1", "key": True},
 }
+OPENROUTER = "OpenRouter"
+# Fähigkeiten der Modelle aus dem letzten Verbindungstest (nur OpenRouter meldet sie): Name -> {"image", "video", …}
+MODEL_CAPS: dict[str, set] = {}
+
+
+def _ai_headers(backend: str, api_key: str = "") -> dict:
+    h = {}
+    if (api_key or "").strip():
+        h["Authorization"] = f"Bearer {api_key.strip()}"
+    if backend == OPENROUTER:  # optionale App-Kennung, von OpenRouter empfohlen
+        h["HTTP-Referer"] = "https://github.com/SoliderLulinger/DLScript"
+        h["X-Title"] = "DLScript"
+    return h
 
 
 def ai_test_connection(backend: str, host: str, api_key: str = "") -> tuple[bool, str, list[str]]:
     """Prüft, ob der Server antwortet, und listet die verfügbaren Modelle. Es werden keine Bilder
-    oder Medien gesendet. Rückgabe: (ok, Meldung, Modellnamen)."""
+    oder Medien gesendet. Bei OpenRouter werden nur Modelle gelistet, die Bilder verstehen.
+    Rückgabe: (ok, Meldung, Modellnamen)."""
     host = (host or "").strip().rstrip("/")
     if not host:
         return False, "Bitte eine Adresse eintragen.", []
-    headers = {}
+    if AI_BACKENDS.get(backend, {}).get("key") and not (api_key or "").strip():
+        return False, "Bitte einen API-Key eintragen.", []
+    headers = _ai_headers(backend, api_key)
     if backend == "Ollama (lokal)":
         url = host + "/api/tags"
     elif backend == "LM Studio (lokal)":
         url = host + ("/models" if host.endswith("/v1") else "/v1/models")
     else:
         url = host + "/models"
-        if not api_key.strip():
-            return False, "Bitte einen API-Key eintragen.", []
-        headers["Authorization"] = f"Bearer {api_key.strip()}"
     try:
-        r = requests.get(url, headers=headers, timeout=8)
+        if backend == OPENROUTER:  # die Modellliste ist öffentlich, den Key prüft /key
+            k = requests.get(host + "/key", headers=headers, timeout=10)
+            if k.status_code in (401, 403):
+                return False, "OpenRouter lehnt den API-Key ab.", []
+        r = requests.get(url, headers=headers, timeout=15)
     except requests.RequestException as e:
         return False, f"Keine Verbindung zu {host}: {e.__class__.__name__}", []
     if r.status_code in (401, 403):
@@ -801,11 +819,24 @@ def ai_test_connection(backend: str, host: str, api_key: str = "") -> tuple[bool
         if backend == "Ollama (lokal)":
             names = [m.get("name", "") for m in data.get("models", [])]
         else:
-            names = [m.get("id", "") for m in data.get("data", [])]
+            names = []
+            for m in data.get("data", []):
+                mods = (m.get("architecture") or {}).get("input_modalities")
+                if isinstance(mods, list):
+                    MODEL_CAPS[m.get("id", "")] = set(mods)
+                    if "image" not in mods:
+                        continue  # ohne Bildverständnis für die Analyse nutzlos
+                names.append(m.get("id", ""))
     except (ValueError, AttributeError):
         return False, "Die Antwort des Servers war nicht lesbar.", []
     names = sorted(n for n in names if n)
-    return True, f"Verbunden. {len(names)} Modelle gefunden.", names
+    extra = " (nur Modelle mit Bildverständnis)" if backend == OPENROUTER else ""
+    return True, f"Verbunden. {len(names)} Modelle gefunden{extra}.", names
+
+
+def model_caps(model: str) -> set:
+    """Was das Modell laut Server versteht (leer = unbekannt, z. B. bei Ollama/LM Studio)."""
+    return set(MODEL_CAPS.get(model, set()))
 
 
 def find_ffmpeg() -> str | None:
@@ -1039,16 +1070,25 @@ def video_preview_frames(video, k: int = 3) -> list[Path]:
     return out
 
 
+VIDEO_MIME = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+              ".mkv": "video/x-matroska"}
+VIDEO_UPLOAD_MAX = 20 * 1024 * 1024  # größere Videos werden als Einzelbilder analysiert
+
+
 def ai_chat(backend: str, host: str, api_key: str, model: str, system: str, text: str,
             images: list | None = None, max_tokens: int = 3000, ctx_tokens: int = 16384,
-            timeout: int = 900) -> str:
-    """Eine Anfrage mit Text und Bildern an Ollama, LM Studio oder einen OpenAI-kompatiblen Dienst.
-    Rückgabe: die Antwort als Text. Fehler kommen als RuntimeError mit verständlicher Meldung."""
+            timeout: int = 900, videos: list | None = None) -> str:
+    """Eine Anfrage mit Text, Bildern und (nur OpenAI-Format, z. B. OpenRouter) ganzen Videos an Ollama,
+    LM Studio, OpenRouter oder einen OpenAI-kompatiblen Dienst. Rückgabe: die Antwort als Text.
+    Fehler kommen als RuntimeError mit verständlicher Meldung."""
+    import base64
     host = (host or "").strip().rstrip("/")
     if not host or not (model or "").strip():
         raise RuntimeError("Bitte in Rubrik 5 Adresse und Modell festlegen (Verbindung testen).")
     imgs = [_img_b64(p) for p in (images or [])]
     if backend == "Ollama (lokal)":
+        if videos:
+            raise RuntimeError("Ollama nimmt keine ganzen Videos an.")
         url = host + "/api/chat"
         user = {"role": "user", "content": text}
         if imgs:
@@ -1060,14 +1100,17 @@ def ai_chat(backend: str, host: str, api_key: str, model: str, system: str, text
     else:
         if backend == "LM Studio (lokal)":
             url = host + ("/chat/completions" if host.endswith("/v1") else "/v1/chat/completions")
-            headers = {}
         else:
             if not (api_key or "").strip():
                 raise RuntimeError("Bitte in Rubrik 5 einen API-Key eintragen.")
             url = host + "/chat/completions"
-            headers = {"Authorization": f"Bearer {api_key.strip()}"}
+        headers = _ai_headers(backend, api_key)
         content = [{"type": "text", "text": text}] + [
             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b}"}} for b in imgs]
+        for v in videos or []:
+            mime = VIDEO_MIME.get(Path(v).suffix.lower(), "video/mp4")
+            b = base64.b64encode(Path(v).read_bytes()).decode("ascii")
+            content.append({"type": "video_url", "video_url": {"url": f"data:{mime};base64,{b}"}})
         body = {"model": model, "max_tokens": int(max_tokens), "temperature": 0.6,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]}
     try:
@@ -1076,10 +1119,18 @@ def ai_chat(backend: str, host: str, api_key: str, model: str, system: str, text
         raise RuntimeError(f"Keine Verbindung zu {host}: {e.__class__.__name__}") from e
     if r.status_code in (401, 403):
         raise RuntimeError("Der Server lehnt den Zugang ab (API-Key falsch?).")
+    if r.status_code == 402:
+        raise RuntimeError("Kein Guthaben mehr beim Dienst (HTTP 402).")
     if r.status_code != 200:
-        raise RuntimeError(f"Fehler vom Server (HTTP {r.status_code}): {r.text[:300]}")
+        msg = r.text[:300]
+        if "image input" in msg or "video input" in msg:
+            msg += " → Dieses Modell versteht keine Bilder/Videos. Bitte ein Modell mit Bildverständnis wählen."
+        raise RuntimeError(f"Fehler vom Server (HTTP {r.status_code}): {msg}")
     try:
         data = r.json()
+        if isinstance(data, dict) and data.get("error"):  # OpenRouter meldet Fehler teils mit HTTP 200
+            err = data["error"]
+            raise RuntimeError(f"Fehler vom Dienst: {err.get('message', err) if isinstance(err, dict) else err}")
         out = (data["message"]["content"] if backend == "Ollama (lokal)"
                else data["choices"][0]["message"]["content"])
     except (ValueError, KeyError, IndexError, TypeError) as e:
@@ -1097,33 +1148,164 @@ def _clean_answer(text: str) -> str:
     return text.strip()
 
 
+# ---- Analyse der Referenzen (Schritt 1, vor dem Schreiben des Prompts) ----
+ANALYSIS_CACHE = H3_PROMPT_DIR / "analysen.json"
+ANALYSIS_FRAMES = 8  # Einzelbilder je Video, wenn das Modell keine ganzen Videos annimmt
+
+ANALYSIS_SYSTEM = """You are a precise visual analyst preparing reference material for a video-generation prompt
+(MiniMax H3). Describe ONLY what is actually visible; never guess names, brands or text you cannot read.
+Write in English, plain text, no markdown, at most about 180 words. Neutral, factual wording; describe people
+as adults, no sexualised description, no assumptions about identity beyond appearance.
+Structure:
+CONTENT: one sentence what the material shows.
+DETAILS: the details relevant for the given ROLE (see below), concrete and reusable in a prompt
+  (e.g. for a person: apparent age range, hair, face features, build, clothing with colors and materials;
+  for a product/logo: shape, colors, materials, readable label text verbatim in quotes; for a location: layout,
+  surfaces, light direction and color temperature; for a pose: body posture; for style: color grading, contrast,
+  lens look, lighting).
+SETTING: background and lighting in a few words.
+For VIDEOS additionally:
+TIMELINE: what happens over time with approximate timestamps (motion, gestures, direction, speed),
+CAMERA: camera movement and framing changes, cuts with approximate times, pacing."""
+
+
+def _file_sig(path) -> str:
+    try:
+        st_ = Path(path).stat()
+        return f"{st_.st_size}-{int(st_.st_mtime)}"
+    except OSError:
+        return "0"
+
+
+def _analysis_key(path, role: str, model: str) -> str:
+    return f"{Path(path).resolve()}|{_file_sig(path)}|{role}|{model}"
+
+
+def _cache_load() -> dict:
+    try:
+        d = json.loads(ANALYSIS_CACHE.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _cache_save(d: dict) -> None:
+    try:
+        H3_PROMPT_DIR.mkdir(exist_ok=True)
+        ANALYSIS_CACHE.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def get_analysis(path, role: str, model: str) -> str:
+    """Gespeicherte Analyse (oder '')."""
+    return _cache_load().get(_analysis_key(path, role, model), {}).get("text", "")
+
+
+def set_analysis(path, role: str, model: str, text: str, how: str = "bearbeitet") -> None:
+    d = _cache_load()
+    d[_analysis_key(path, role, model)] = {"text": (text or "").strip(), "how": how,
+                                          "time": datetime.now().isoformat(timespec="seconds")}
+    _cache_save(d)
+
+
+def video_frames_timed(video, k: int = ANALYSIS_FRAMES) -> list[tuple[float, Path]]:
+    """k gleichmäßig verteilte Einzelbilder (Zeit in s, Datei) in einem temporären Ordner."""
+    import tempfile
+    ffmpeg = find_ffmpeg()
+    dur = video_duration(video, ffmpeg) if ffmpeg else 0.0
+    if not ffmpeg or dur <= 0:
+        return []
+    tmp = Path(tempfile.mkdtemp(prefix="h3ana_"))
+    out = []
+    for i, t in enumerate(shot_times(dur, k), start=1):
+        dest = tmp / f"f_{i:02d}.jpg"
+        try:
+            subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{t:.3f}", "-i",
+                            str(video), "-frames:v", "1", "-q:v", "3", str(dest)],
+                           capture_output=True, timeout=120, check=True)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if dest.is_file():
+            out.append((t, dest))
+    return out
+
+
+def analyze_reference(ref: dict, ai: dict, force: bool = False) -> tuple[str, str]:
+    """Analysiert ein Bild oder Video für seine Rolle. ref: {path, role, note}. Gespeicherte Analysen werden
+    wiederverwendet (außer force). Rückgabe: (Text, Art: 'Bild' / 'ganzes Video' / 'N Einzelbilder' / 'gespeichert')."""
+    path, role, model = ref["path"], ref.get("role") or "", ai.get("model", "")
+    if not force:
+        old = get_analysis(path, role, model)
+        if old:
+            return old, "gespeichert"
+    is_video = media_kind(path) == "video"
+    roles = H3_VID_ROLES if is_video else H3_PIC_ROLES
+    desc = roles.get(role, ("general appearance", ""))[0]
+    note = f"\nUser note: {ref['note'].strip()}" if (ref.get("note") or "").strip() else ""
+    common = dict(max_tokens=int(ai.get("max_tokens_ana", 900)), ctx_tokens=int(ai.get("ctx", 16384)))
+    args = (ai.get("backend", ""), ai.get("host", ""), ai.get("key", ""), model, ANALYSIS_SYSTEM)
+    if not is_video:
+        text = ai_chat(*args, f"Analyse this IMAGE.\nROLE: {role} – focus on {desc}.{note}", [path], **common)
+        how = "Bild"
+    else:
+        dur = video_duration(path)
+        caps = model_caps(model)
+        whole = ("video" in caps and ai.get("backend") != "Ollama (lokal)"
+                 and Path(path).stat().st_size <= VIDEO_UPLOAD_MAX)
+        text, how = "", ""
+        if whole:
+            try:
+                text = ai_chat(*args, f"Analyse this VIDEO ({dur:.1f} s).\nROLE: {role} – focus on {desc}.{note}",
+                               None, videos=[path], **common)
+                how = "ganzes Video"
+            except RuntimeError:
+                text = ""  # z. B. Anbieter nimmt das Format nicht -> Einzelbilder
+        if not _clean_answer(text):
+            frames = video_frames_timed(path)
+            if not frames:
+                raise RuntimeError(f"{Path(path).name}: keine Einzelbilder lesbar (ffmpeg?).")
+            times = ", ".join(f"image {i} = {t:.1f} s" for i, (t, _) in enumerate(frames, start=1))
+            text = ai_chat(*args, (f"Analyse this VIDEO ({dur:.1f} s) from {len(frames)} evenly spaced frames in "
+                                   f"order ({times}).\nROLE: {role} – focus on {desc}.{note}"),
+                           [f for _, f in frames], **common)
+            how = f"{len(frames)} Einzelbilder"
+    text = _clean_answer(text)
+    if not text:
+        raise RuntimeError(f"{Path(path).name}: das Modell hat keine Analyse geliefert.")
+    set_analysis(path, role, model, text, how)
+    return text, how
+
+
 def h3_ref_table(mode: str, pictures: list, videos: list) -> tuple[str, list[str]]:
-    """Referenztabelle für das Modell. pictures/videos: Listen von dicts {path, role, note}.
+    """Referenztabelle für das Modell. pictures/videos: dicts {path, role, note, analysis, attached}.
     Rückgabe: (Text, Labels in Reihenfolge)."""
     lines, labels = [], []
+    att = 0
     for i, p in enumerate(pictures, start=1):
         desc, ret = H3_PIC_ROLES.get(p.get("role"), ("", "partially_preserved"))
-        lab = f"<Picture {i}>"
         if mode == "i2v" and i > 1:
             lab = f"(extra image {i - 1}, no label)"
         else:
-            labels.append(f"<Picture {i}>")
-        note = f" User note: {p['note'].strip()}" if p.get("note", "").strip() else ""
-        lines.append(f"- {lab} = attached image {i}. Use for: {desc}. Suggested retention: {ret}.{note}")
-    off = len(pictures)
+            lab = f"<Picture {i}>"
+            labels.append(lab)
+        if p.get("attached"):
+            att += 1
+        src = f" = attached image {att}" if p.get("attached") else ""
+        note = f" User note: {p['note'].strip()}" if (p.get("note") or "").strip() else ""
+        ana = f"\n  ANALYSIS: {p['analysis'].strip()}" if (p.get("analysis") or "").strip() else ""
+        lines.append(f"- {lab}{src}. Use for: {desc}. Suggested retention: {ret}.{note}{ana}")
     for j, v in enumerate(videos, start=1):
         desc, ret = H3_VID_ROLES.get(v.get("role"), ("", "weak_reference"))
-        n = len(v.get("frames", []))
-        imgs = f"attached images {off + 1}-{off + n}" if n else "no frames available"
-        off += n
-        note = f" User note: {v['note'].strip()}" if v.get("note", "").strip() else ""
+        note = f" User note: {v['note'].strip()}" if (v.get("note") or "").strip() else ""
         dur = f", length {v['duration']:.1f} s" if v.get("duration") else ""
+        ana = f"\n  ANALYSIS: {v['analysis'].strip()}" if (v.get("analysis") or "").strip() else ""
         if mode == "i2v":
-            lines.append(f"- (motion reference {j}, no label; {imgs} are frames from it{dur}). Use for: {desc}.{note}")
+            lines.append(f"- (motion reference {j}, no label{dur}). Use for: {desc}.{note}{ana}")
         else:
             labels.append(f"<Video {j}>")
-            lines.append(f"- <Video {j}> = reference clip ({imgs} are evenly spaced frames from it{dur}). "
-                         f"Use for: {desc}. Suggested retention: {ret}.{note}")
+            lines.append(f"- <Video {j}> = reference clip{dur}. Use for: {desc}. "
+                         f"Suggested retention: {ret}.{note}{ana}")
     return "\n".join(lines) or "- (no references)", labels
 
 
@@ -1189,30 +1371,46 @@ def h3_validate(mode: str, prompt: str, labels: list[str]) -> list[str]:
 
 
 def build_h3_prompt(mode: str, idea: str, pictures: list, videos: list, ai: dict,
-                    shots: str = "Auto", music: bool = True, dialogue: bool = False) -> dict:
-    """Baut den Prompt. mode: 'i2v' oder 'ref'. pictures/videos: dicts {path, role, note}; ai: backend, host,
-    key, model, ctx. Rückgabe: {prompt, warnings, labels, refs}. Fehler als RuntimeError."""
+                    shots: str = "Auto", music: bool = True, dialogue: bool = False,
+                    send_images: bool = True, progress=None) -> dict:
+    """Zwei Schritte: 1. jede Referenz analysieren (gespeicherte Analysen werden wiederverwendet),
+    2. aus Idee + Analysen den Prompt schreiben. mode: 'i2v' oder 'ref'. pictures/videos: dicts
+    {path, role, note[, analysis]}; ai: backend, host, key, model, ctx. progress(frac, text) optional.
+    Rückgabe: {prompt, warnings, labels, refs, analyses}. Fehler als RuntimeError."""
     errs = h3_check(mode, pictures, videos)
     if errs:
         raise RuntimeError(" ".join(errs))
     if not (idea or "").strip():
         raise RuntimeError("Bitte eine Idee formulieren.")
-    if mode == "i2v":
-        pictures = list(pictures)
     ffmpeg = find_ffmpeg()
-    images = [Path(p["path"]) for p in pictures]
-    vids = []
-    for v in videos:
-        v = dict(v)
+    pics = [dict(p) for p in pictures]
+    vids = [dict(v) for v in videos]
+    allrefs = pics + vids
+    analyses = []
+    for n, r in enumerate(allrefs):
+        if progress:
+            progress(n / (len(allrefs) + 1), f"Analysiere {n + 1}/{len(allrefs)}: {Path(r['path']).name}")
+        if (r.get("analysis") or "").strip():
+            ent = _cache_load().get(_analysis_key(r["path"], r.get("role") or "", ai.get("model", "")), {})
+            how = ent.get("how", "bearbeitet") if ent.get("text", "").strip() == r["analysis"].strip() else "bearbeitet"
+        else:
+            r["analysis"], how = analyze_reference(r, ai)
+        analyses.append({"path": r["path"], "text": r["analysis"], "how": how})
+    for v in vids:
         v["duration"] = video_duration(v["path"], ffmpeg) if ffmpeg else 0.0
-        v["frames"] = video_preview_frames(v["path"], 3)
-        images += v["frames"]
-        vids.append(v)
-    table, labels = h3_ref_table(mode, pictures, vids)
+    images = []
+    if send_images:  # die Bilder selbst zusätzlich zum Text (Videos stecken in ihrer Analyse)
+        for p in pics:
+            p["attached"] = True
+            images.append(Path(p["path"]))
+    if progress:
+        progress(len(allrefs) / (len(allrefs) + 1), "Schreibe den Prompt …")
+    table, labels = h3_ref_table(mode, pics, vids)
     shot_txt = ("Choose the number of shots yourself (one continuous shot unless the idea needs cuts)."
                 if shots == "Auto" else f"Use exactly {shots} shot(s).")
     user = (f"IDEA (may be written in German; write the prompt in English):\n{idea.strip()}\n\n"
-            f"REFERENCE TABLE (attached images in this order):\n{table}\n\n"
+            f"REFERENCE TABLE (with an ANALYSIS of each reference made beforehand; rely on it for appearance, "
+            f"motion and camera details):\n{table}\n\n"
             f"Target duration: 10 seconds. {shot_txt}\n"
             f"Background music: {'yes, describe it' if music else 'no, write N/A'}.\n"
             f"Spoken dialogue: {'only if the idea contains it' if dialogue else 'none'}.")
@@ -1222,7 +1420,7 @@ def build_h3_prompt(mode: str, idea: str, pictures: list, videos: list, ai: dict
                   ctx_tokens=int(ai.get("ctx", 16384)))
     prompt = _clean_answer(raw)
     if not prompt:
-        raise RuntimeError("Das Modell hat keinen Text geliefert (Kontextlänge zu klein oder Modell ohne Bildverständnis?).")
+        raise RuntimeError("Das Modell hat keinen Text geliefert (Kontextlänge zu klein?).")
     if mode == "i2v":
         align = "At 0.00 seconds, <Picture 1> (from [Shot 1]) is fully referenced."
         prompt = re.sub(r"(?im)^at 0\.00 seconds.*$\n*", "", prompt).strip()
@@ -1232,10 +1430,12 @@ def build_h3_prompt(mode: str, idea: str, pictures: list, videos: list, ai: dict
         prompt = re.sub(r"(?ms)^non_diegetic_music:.*\Z", "non_diegetic_music: N/A", prompt)
     warnings = h3_validate(mode, prompt, labels) + h3_video_warnings(vids if mode == "ref" else [])
     refs = [(f"<Picture {i}>" if (mode == "ref" or i == 1) else f"Zusatzbild {i - 1}", p["path"])
-            for i, p in enumerate(pictures, start=1)]
+            for i, p in enumerate(pics, start=1)]
     refs += [(f"<Video {j}>" if mode == "ref" else f"Bewegungsvorlage {j}", v["path"])
              for j, v in enumerate(vids, start=1)]
-    return {"prompt": prompt, "warnings": warnings, "labels": labels, "refs": refs}
+    if progress:
+        progress(1.0, "Fertig")
+    return {"prompt": prompt, "warnings": warnings, "labels": labels, "refs": refs, "analyses": analyses}
 
 
 def save_h3_prompt(mode: str, idea: str, result: dict) -> Path:
@@ -1246,5 +1446,7 @@ def save_h3_prompt(mode: str, idea: str, result: dict) -> Path:
     f.write_text(result["prompt"] + "\n", encoding="utf-8")
     refs = "\n".join(f"{lab}: {path}" for lab, path in result["refs"])
     (f.with_name(f.stem + "_referenzen.txt")).write_text(
-        f"Idee:\n{idea.strip()}\n\nReferenzen in dieser Reihenfolge in DaSiWa laden:\n{refs}\n", encoding="utf-8")
+        f"Idee:\n{idea.strip()}\n\nReferenzen in dieser Reihenfolge in DaSiWa laden:\n{refs}\n\nAnalysen:\n"
+        + "\n\n".join(f"{Path(a['path']).name} ({a['how']}):\n{a['text']}" for a in result.get("analyses", []))
+        + "\n", encoding="utf-8")
     return f

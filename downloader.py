@@ -82,7 +82,7 @@ st.set_page_config(page_title=f"TikTok Downloader v{core.VERSION}", layout="wide
 # Nach einem Update im laufenden Betrieb lädt Streamlit nur diese Datei neu, nicht tt_core.py.
 # Dann passen Versionen nicht zusammen -> klare Anweisung statt Fehlermeldung.
 _disk_version = core._read_version() if hasattr(core, "_read_version") else core.VERSION
-if getattr(core, "CORE_API", 0) < 13:
+if getattr(core, "CORE_API", 0) < 14:
     st.error("⚠️ Die Datei **tt_core.py** ist älter als **downloader.py** – das Update wurde nicht vollständig "
              f"eingespielt. Geladen wurde: `{getattr(core, '__file__', '?')}`. Bitte das Programm schließen und "
              "`tt_core.py` aus dem aktuellen Update bzw. Komplettpaket in genau diesen Ordner kopieren "
@@ -329,6 +329,15 @@ def ref_remove(i: int):
         st.session_state.p_refs = refs
 
 
+def ana_edit(path: str, role: str, model: str, key: str):
+    """Analyse von Hand geändert: so speichern, dass sie beim Prompt verwendet wird."""
+    core.set_analysis(path, role, model, st.session_state.get(key, ""))
+
+
+def _ana_key(path: str, role: str, model: str) -> str:
+    return f"pana::{path}::{role}::{model}"
+
+
 def ref_clear():
     st.session_state.p_refs = []
 
@@ -395,6 +404,7 @@ st.session_state.setdefault("media_marked_only", False)
 st.session_state.setdefault("incl_sub", False)
 st.session_state.setdefault("shot_sel", [])         # für Screenshots angehakte Videos (Pfade)
 st.session_state.setdefault("ai_models", [])        # Ergebnis des letzten Verbindungstests
+st.session_state.setdefault("h3_err", "")
 st.session_state.setdefault("p_refs", [])           # Referenzen für den H3-Prompt: {"path", "kind"} in Reihenfolge
 
 
@@ -793,14 +803,16 @@ with col_left:
                  "Adresse frei änderbar).")
         _bi = _bk.index(ai_backend)
         _bcfg = core.AI_BACKENDS[ai_backend]
-        ai_host = st.text_input("Adresse", value=SAVED.get(f"ai_host_{_bi}", _bcfg["host"]),
+        ai_host = st.text_input("Adresse", value=SAVED.get(f"ai_host::{ai_backend}", _bcfg["host"]),
                                 key=f"ai_host_in_{_bi}",
                                 help="Ollama: http://localhost:11434 · LM Studio: http://localhost:1234 · "
-                                     "API-Dienste: Basisadresse inkl. /v1")
+                                     "OpenRouter: https://openrouter.ai/api/v1 · andere Dienste: Basisadresse inkl. /v1")
         ai_key = ""
         if _bcfg["key"]:
-            ai_key = st.text_input("API-Key", value=SAVED.get("ai_key", ""), type="password", key="ai_key_in",
-                                   help="Wird im Klartext in settings.json gespeichert (wie der Gelbooru-Key).")
+            ai_key = st.text_input("API-Key", value=SAVED.get(f"ai_key::{ai_backend}", SAVED.get("ai_key", "")),
+                                   type="password", key=f"ai_key_in_{_bi}",
+                                   help=("OpenRouter: Key unter openrouter.ai/keys erstellen. " if ai_backend == core.OPENROUTER
+                                         else "") + "Wird im Klartext in settings.json gespeichert (wie der Gelbooru-Key).")
         st.button("🔌 Verbindung testen", on_click=ai_test_cb, args=(ai_backend, ai_host, ai_key),
                   key="ai_test_btn", use_container_width=True,
                   help="Fragt nur die Modellliste ab. Es werden keine Bilder oder Medien gesendet.")
@@ -814,10 +826,13 @@ with col_left:
                                     key="ai_model_sel")
         else:
             ai_model = st.text_input("Modell (nach dem Verbindungstest wählbar)", value=_sm, key="ai_model_in")
-        persist(ai_backend=ai_backend, **{f"ai_host_{_bi}": ai_host.strip()}, ai_model=ai_model.strip(),
-                **({"ai_key": ai_key.strip()} if _bcfg["key"] else {}))
-        st.caption("Der Server wird bisher nur eingebunden und auf Erreichbarkeit geprüft; "
-                   "die Screenshots werden noch nicht an ein Modell gesendet.")
+        persist(ai_backend=ai_backend, **{f"ai_host::{ai_backend}": ai_host.strip()}, ai_model=ai_model.strip(),
+                **({f"ai_key::{ai_backend}": ai_key.strip()} if _bcfg["key"] else {}))
+        _caps = core.model_caps(ai_model)
+        if _caps:
+            st.caption(f"Modell versteht: Bilder {'✅' if 'image' in _caps else '❌'} · "
+                       f"ganze Videos {'✅' if 'video' in _caps else '❌ (Videos werden als Einzelbilder analysiert)'}")
+        st.caption("Gesendet wird nur in Rubrik 6: die dort gewählten Bilder und Videos zur Analyse und Idee.")
 
         st.markdown("**Screenshots aus Videos**")
         shots_n = st.number_input(
@@ -852,8 +867,9 @@ with col_left:
 
     # ---- 6 H3-Prompt (I2V / Ref2Video) -----------------------------------------
     with st.expander("6 · H3-Prompt (I2V / Ref2Video)", expanded=False):
-        st.caption("Baut mit dem Modell aus Rubrik 5 einen Prompt für MiniMax H3 (DaSiWa MiniMaxH3 Director), "
-                   "immer für 10 Sekunden. Das Modell muss Bilder verstehen können.")
+        st.caption("Das Modell aus Rubrik 5 analysiert zuerst jedes gewählte Bild und Video und schreibt dann daraus "
+                   "einen Prompt für MiniMax H3 (DaSiWa MiniMaxH3 Director), immer für 10 Sekunden. Das Modell muss "
+                   "Bilder verstehen können.")
         _modes = {"I2V (Startbild → Video)": "i2v", "Ref2Video (Referenzen)": "ref"}
         _sm6 = SAVED.get("h3_mode", "ref")
         h3_mode = _modes[st.radio("Modus", list(_modes), horizontal=True, key="h3_mode_sel",
@@ -922,6 +938,15 @@ with col_left:
                     _b1.button("⬆", key=f"pup::{_i}", on_click=ref_move, args=(_i, -1), use_container_width=True)
                     _b2.button("⬇", key=f"pdn::{_i}", on_click=ref_move, args=(_i, 1), use_container_width=True)
                     _b3.button("✕", key=f"prm::{_i}", on_click=ref_remove, args=(_i,), use_container_width=True)
+                _role = st.session_state.get(f"prole::{_r['path']}") or _roles[0]
+                if h3_mode == "i2v" and not _isv and _pn == 1:
+                    _role = "Startbild (erstes Bild)"
+                _ak = _ana_key(_r["path"], _role, ai_model)
+                st.session_state.setdefault(_ak, core.get_analysis(_r["path"], _role, ai_model))
+                st.text_area("Analyse", key=_ak, height=110, on_change=ana_edit,
+                             args=(_r["path"], _role, ai_model, _ak),
+                             placeholder="Noch nicht analysiert – '🔍 Material analysieren' oder direkt "
+                                         "'✨ Prompt erstellen'. Hier änderbar, Änderungen werden verwendet.")
         if _refs:
             st.button("Alle Referenzen entfernen", on_click=ref_clear, key="pclear", use_container_width=True)
 
@@ -938,32 +963,68 @@ with col_left:
         h3_dialog = _o4.checkbox("Gesprochener Text", value=bool(SAVED.get("h3_dialog", False)), key="h3_dialog",
                                  help="Nur wenn die Idee den Text enthält, z. B. Sie sagt: \"Jetzt neu!\"")
         persist(h3_music=h3_music, h3_dialog=h3_dialog)
+        h3_imgs = st.checkbox("Bilder beim Schreiben zusätzlich mitsenden", value=bool(SAVED.get("h3_imgs", True)),
+                              key="h3_imgs", help="Aus: das Modell schreibt nur aus den Analysen (günstiger bei OpenRouter).")
+        persist(h3_imgs=h3_imgs)
         for _e in core.h3_check(h3_mode, _pics, _vds):
             st.warning(_e)
+
+        def _refs_payload():
+            out_p, out_v = [], []
+            for _n, r in enumerate(_pics + _vds):
+                _ro = st.session_state.get(f"prole::{r['path']}") or (
+                    list(core.H3_VID_ROLES)[0] if r["kind"] == "video" else list(core.H3_PIC_ROLES)[0])
+                if h3_mode == "i2v" and r is (_pics[0] if _pics else None):
+                    _ro = "Startbild (erstes Bild)"
+                d = {"path": r["path"], "role": _ro, "note": st.session_state.get(f"pnote::{r['path']}", ""),
+                     "analysis": st.session_state.get(_ana_key(r["path"], _ro, ai_model), "")}
+                (out_v if r["kind"] == "video" else out_p).append(d)
+            return out_p, out_v
+
+        _ai = {"backend": ai_backend, "host": ai_host, "key": ai_key, "model": ai_model, "ctx": int(h3_ctx)}
+        _blocked = bool(core.h3_check(h3_mode, _pics, _vds))
+        _g1, _g2 = st.columns(2)
+        h3_ana = _g1.button("🔍 Material analysieren", use_container_width=True, key="h3_ana",
+                            disabled=not _refs, help="Lässt jedes gewählte Bild/Video einzeln vom Modell beschreiben. "
+                            "Bereits analysierte werden übersprungen.")
+        h3_reana = _g2.checkbox("Analysen neu erstellen", value=False, key="h3_reana")
         h3_go = st.button("✨ Prompt erstellen", type="primary", use_container_width=True, key="h3_go",
-                          disabled=bool(core.h3_check(h3_mode, _pics, _vds)) or not h3_idea.strip())
-        if h3_go:
-            _P = [{"path": r["path"], "role": st.session_state.get(f"prole::{r['path']}"),
-                   "note": st.session_state.get(f"pnote::{r['path']}", "")} for r in _pics]
-            _V = [{"path": r["path"], "role": st.session_state.get(f"prole::{r['path']}"),
-                   "note": st.session_state.get(f"pnote::{r['path']}", "")} for r in _vds]
-            if h3_mode == "i2v" and _P:
-                _P[0]["role"] = "Startbild (erstes Bild)"
-            with st.spinner("Das Modell schreibt den Prompt … (lokal kann das einige Minuten dauern)"):
-                try:
-                    _res = core.build_h3_prompt(
-                        h3_mode, h3_idea, _P, _V,
-                        {"backend": ai_backend, "host": ai_host, "key": ai_key, "model": ai_model, "ctx": int(h3_ctx)},
-                        shots=h3_shots, music=h3_music, dialogue=h3_dialog)
+                          disabled=_blocked or not h3_idea.strip(),
+                          help="Analysiert zuerst alles noch nicht Analysierte und schreibt dann den Prompt.")
+        if h3_ana or h3_go:
+            _P, _V = _refs_payload()
+            _bar = st.progress(0.0)
+            _prog = lambda f, t: core.set_progress(_bar, f, t)  # noqa: E731
+            st.session_state.h3_err = ""
+            try:
+                if h3_ana or h3_reana:
+                    _all = _P + _V
+                    for _n, _r in enumerate(_all):
+                        _prog(_n / len(_all), f"Analysiere {_n + 1}/{len(_all)}: {Path(_r['path']).name}")
+                        if h3_reana or not _r["analysis"].strip():
+                            _r["analysis"], _ = core.analyze_reference(_r, _ai, force=h3_reana)
+                    _prog(1.0, "Analyse fertig")
+                if h3_go:
+                    _res = core.build_h3_prompt(h3_mode, h3_idea, _P, _V, _ai, shots=h3_shots, music=h3_music,
+                                                dialogue=h3_dialog, send_images=h3_imgs, progress=_prog)
                     _res["file"] = str(core.save_h3_prompt(h3_mode, h3_idea, _res))
                     _res["mode"] = h3_mode
                     st.session_state.h3_result = _res
-                    st.session_state.h3_out = _res["prompt"]
-                except RuntimeError as e:
-                    st.error(str(e))
+                    st.session_state.pop("h3_out", None)
+                    st.session_state.h3_out_new = _res["prompt"]
+            except RuntimeError as e:
+                st.session_state.h3_err = str(e)
+            # Analysefelder mit den neuen Ergebnissen füllen
+            for _r in _P + _V:
+                st.session_state.pop(_ana_key(_r["path"], _r["role"], ai_model), None)
+            st.rerun()
+        if st.session_state.h3_err:
+            st.error(st.session_state.h3_err)
         _res = st.session_state.get("h3_result")
         if _res:
             st.markdown("**Ergebnis**")
+            if "h3_out_new" in st.session_state:
+                st.session_state.h3_out = st.session_state.pop("h3_out_new")
             st.text_area("Prompt", key="h3_out", height=360,
                          help="Kann hier noch bearbeitet werden. Gespeichert ist die Fassung des Modells.")
             for _w in _res["warnings"]:
@@ -971,6 +1032,9 @@ with col_left:
             st.download_button("⬇ Prompt als .txt", st.session_state.get("h3_out", _res["prompt"]),
                                file_name=Path(_res["file"]).name, use_container_width=True, key="h3_dl")
             st.caption("Gespeichert: " + rel(_res["file"]) + " (dazu eine Datei mit der Referenz-Reihenfolge)")
+            _how = ", ".join(f"{Path(a['path']).name}: {a['how']}" for a in _res.get("analyses", []))
+            if _how:
+                st.caption("Analysiert: " + _how)
             st.markdown("**In dieser Reihenfolge in DaSiWa laden:**")
             st.markdown("\n".join(f"- `{_l}` {Path(_p).name}" for _l, _p in _res["refs"]))
 

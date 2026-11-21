@@ -1,12 +1,12 @@
-# TikTok Downloader (Version 1.2-beta)
+# TikTok Downloader (Version 1.3-beta)
 
 Lädt Videos von TikTok-Accounts (yt-dlp) sowie Alben und Suchen von Cyberdrop, Turbo, Bunkr
 und Gelbooru (gallery-dl) herunter, zeigt sie in einer Galerie und lässt dich sie selbst mit
 👍 (gut), 👎 (schlecht) und ⭐ (Favorit) markieren, filtern und sortieren.
 
-**KI:** In Rubrik 5 lässt sich ein KI-Server (Ollama, LM Studio oder API-Key) einbinden und testen;
-Rubrik 5 extrahiert außerdem Screenshots aus Videos. Rubrik 6 schickt die von dir gewählten Bilder und Videobilder
-samt Idee an dieses Modell und lässt einen MiniMax-H3-Prompt (I2V oder Ref2Video) schreiben. Sonst wird nichts
+**KI:** In Rubrik 5 lässt sich ein KI-Server (Ollama, LM Studio, OpenRouter oder anderer API-Key) einbinden und testen;
+Rubrik 5 extrahiert außerdem Screenshots aus Videos. Rubrik 6 schickt die von dir gewählten Bilder und Videos an dieses
+Modell, lässt sie zuerst analysieren und daraus samt Idee einen MiniMax-H3-Prompt (I2V oder Ref2Video) schreiben. Sonst wird nichts
 gesendet.
 
 ## Schnellstart
@@ -59,13 +59,14 @@ der App ändern. Das Tool legt keine Protokoll- oder Log-Dateien an.
 4. **Download-Verlauf:** Liste der Downloads seit dem Start (nur im Arbeitsspeicher). "Nur Neues
    nachladen" wiederholt einen Download.
 
-5. **KI-Server & Screenshots:** Anbindung (Ollama / LM Studio / API-Key) wählen, Adresse eintragen, "Verbindung
+5. **KI-Server & Screenshots:** Anbindung (Ollama / LM Studio / OpenRouter / API-Key) wählen, Adresse eintragen, "Verbindung
    testen". Darunter die Anzahl Screenshots n festlegen, in der Galerie unter den Videos "📸 Screenshots" anhaken
    (oder "Alle angezeigten / Alle geladenen") und "Screenshots extrahieren" klicken. Pro Video entstehen n Bilder
    in gleichem zeitlichem Abstand (20-s-Video, n=10: alle 2 s) in `<Ordnername>_Screenshots/` im Ordner des Videos,
    benannt `<Videoname>_01.jpg` …
 6. **H3-Prompt:** Modus wählen (I2V oder Ref2Video), Idee schreiben, Referenzen anhaken ("🎬 Für Prompt" in der
-   Galerie oder Screenshots direkt in Rubrik 6), Reihenfolge und Rolle festlegen, "Prompt erstellen". Das Modell
+   Galerie oder Screenshots direkt in Rubrik 6), Reihenfolge und Rolle festlegen, "Prompt erstellen". Zuerst wird jedes Bild und Video analysiert
+   (Analyse unter jeder Referenz, bearbeitbar), dann der Prompt daraus geschrieben. Das Modell
    muss Bilder verstehen (z. B. Qwen2.5-VL, Gemma 3). Der Prompt wird in `h3_prompts/` gespeichert, dazu die
    Reihenfolge, in der die Referenzen in DaSiWa geladen werden müssen.
 
