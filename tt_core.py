@@ -1000,7 +1000,7 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
     thumb_dir = Path(tempfile.gettempdir()) / "dlscript_gb_thumbs"
     thumb_dir.mkdir(exist_ok=True)
     target = pages * 42  # ungefähr so viele neue Posts wie N Seiten
-    max_pages_to_scan = pages * 8  # Sicherheit, falls fast alles schon gesehen ist
+    max_pages_to_scan = max(pages * 15, 30)  # genug Spielraum, falls viel schon gesehen ist
 
     def _save_thumb(thumb_url: str, post_id: str) -> str:
         if not thumb_url:
@@ -1018,8 +1018,10 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
         return ""
 
     pid = 0
+    empty_streak = 0
     while len(results) < target and pid < max_pages_to_scan:
         try:
+            found_on_page = 0
             if gb.api:
                 raw = gb.api_posts(gb.q.get("tags", ""), pid)
                 for p in raw:
@@ -1036,6 +1038,7 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
                         "rating": p.get("rating", ""),
                         "file_url": _gb_unescape(p.get("file_url", "")),
                     })
+                    found_on_page += 1
                     if len(results) >= target:
                         break
             else:
@@ -1056,13 +1059,18 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
                         thumb = gb.root + thumb
                     local = _save_thumb(thumb, i)
                     results.append({"id": i, "thumb": local, "tags": [], "rating": "", "file_url": ""})
+                    found_on_page += 1
                     if len(results) >= target:
                         break
+            if found_on_page == 0:
+                empty_streak += 1
+                if empty_streak >= 4:
+                    break
+            else:
+                empty_streak = 0
         except Exception:
             break
         pid += 1
-        if not results and pid > 2:
-            break
     return results
 
 
