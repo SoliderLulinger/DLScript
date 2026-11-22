@@ -1,6 +1,14 @@
 # Änderungsprotokoll
 
 ## 1.4-beta (2026-11-22)
+- **Gelbooru-Preload:** Vor dem Download Seiten mit *ungesehenen* Posts als Vorschau laden, anhaken und nur die
+  angehakten laden. Gesehene Posts liegen in `gb_seen.json` (nicht mehr in settings.json), die Position wird pro
+  Suche gemerkt. Cookie `fringeBenefits` zeigt auch Posts hinter „Display all site content“.
+- **Preload-Fehler behoben:** Ohne Konto blätterte der Preload nur um einen Beitrag statt um eine Seite weiter
+  (fast nur Duplikate); wurde das Ziel mitten auf einer Seite erreicht, gingen deren restliche Posts verloren; die
+  Position galt für alle Suchen gemeinsam; Fehler wurden verschluckt. Download der Auswahl mit API-Key lud nichts
+  (fehlender Datei-Link) und startet jetzt direkt per Knopf; eine nicht genutzte Auswahl hängt sich nicht mehr an den
+  nächsten normalen Download.
 - **Gelbooru deutlich schneller:** Bisher hat gallery-dl nach *jeder* Datei die eingestellte Pause gemacht (Standard 2 s,
   bei 100 Dateien also über 3 Minuten nur Warten) und alles nacheinander geladen. Jetzt eigener Gelbooru-Client:
   Mit User-ID + API-Key liefert eine API-Anfrage 100 Beiträge samt Datei-Link und Tags; die Dateien laden zu viert

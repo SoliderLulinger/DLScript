@@ -707,24 +707,43 @@ with col_left:
             st.markdown("**Preload (auswählen vor dem Download)**")
             pre_pages = st.number_input("Seiten vorladen (nur ungesehene)", 1, 20, 2, key="gb_pre_pages")
             c_pre, c_clear = st.columns(2)
+            _pre_job = core.build_gelbooru(gb_tags, want_videos, want_images)
             if c_pre.button("🔍 Preload starten", use_container_width=True, key="gb_preload"):
-                with st.spinner("Lade Vorschau …"):
-                    try:
-                        url, key = core.build_gelbooru(gb_tags, want_videos, want_images)
-                        posts = core.preload_gelbooru(url, int(pre_pages), gb_user, gb_key)
-                        st.session_state["gb_pre_posts"] = posts
-                        st.session_state["gb_pre_checked"] = set()
-                        if posts:
-                            core.mark_gelbooru_seen([p["id"] for p in posts])
-                    except Exception as e:
-                        st.error(f"Preload fehlgeschlagen: {e}")
+                if not _pre_job:
+                    st.warning("Bitte zuerst Suchbegriffe (oder einen Gelbooru-Link) eingeben.")
+                elif not (want_videos or want_images):
+                    st.warning("Bitte mindestens 🎬 Videos oder 🖼 Bilder auswählen.")
+                else:
+                    with st.spinner("Lade Vorschau …"):
+                        try:
+                            res = core.preload_gelbooru(_pre_job[0], int(pre_pages), gb_user, gb_key)
+                            posts = res["posts"]
+                            st.session_state["gb_pre_posts"] = posts
+                            st.session_state["gb_pre_job"] = _pre_job  # Download nutzt genau diese Suche
+                            st.session_state["gb_pre_checked"] = set()
+                            st.session_state["gb_pre_gen"] = st.session_state.get("gb_pre_gen", 0) + 1
+                            if posts:
+                                core.mark_gelbooru_seen([p["id"] for p in posts])
+                            if res["error"]:
+                                (st.warning if posts else st.error)(f"Preload: {res['error']}")
+                            if not posts and not res["error"]:
+                                st.info("Keine ungesehenen Posts mehr für diese Suche."
+                                        + (" Ende der Suche erreicht." if res["end"] else "")
+                                        + " '🗑 Preload löschen' setzt den Seiten-Zähler zurück.")
+                            elif res["end"]:
+                                st.caption("Ende der Suche erreicht.")
+                        except Exception as e:  # noqa: BLE001
+                            st.error(f"Preload fehlgeschlagen: {e}")
             if c_clear.button("🗑 Preload löschen (wieder anzeigen)", use_container_width=True, key="gb_clear"):
                 ids = [p["id"] for p in st.session_state.get("gb_pre_posts", [])]
                 if ids:
                     core.unmark_gelbooru_seen(ids)
+                _job = st.session_state.get("gb_pre_job") or _pre_job
+                if _job:
+                    core.reset_gelbooru_preload(_job[0])
                 st.session_state["gb_pre_posts"] = []
                 st.session_state["gb_pre_checked"] = set()
-                core.persist(gb_preload_pid=0)
+                st.session_state["gb_pre_gen"] = st.session_state.get("gb_pre_gen", 0) + 1
                 st.success("Preload geleert – Posts erscheinen beim nächsten Mal wieder.")
 
         go = st.button("⬇ Download starten", type="primary", use_container_width=True)
@@ -1200,30 +1219,42 @@ if _lm:
 # ==========================================================================
 with col_right:
     st.subheader("Galerie")
-    pre_posts = st.session_state.get("gb_pre_posts", [])
+    pre_posts = st.session_state.get("gb_pre_posts", []) if source == "Gelbooru" else []
     if pre_posts:
-        st.caption(f"Preload: {len(pre_posts)} Posts")
-        checked = st.session_state.get("gb_pre_checked", set())
-        cols = st.columns(4)
-        for i, p in enumerate(pre_posts):
-            with cols[i % 4]:
-                if p.get("thumb"):
-                    st.image(p["thumb"], use_container_width=True)
-                else:
-                    st.caption(f"ID {p['id']}")
-                is_chk = st.checkbox(f"#{p['id']}", value=p["id"] in checked, key=f"gbchk_{i}_{p['id']}")
-                if is_chk:
-                    checked.add(p["id"])
-                else:
-                    checked.discard(p["id"])
-        st.session_state["gb_pre_checked"] = checked
-        if st.button(f"⬇ Download checked ({len(checked)})", type="primary", use_container_width=True, key="gb_dl_checked"):
-            if checked and dl_target:
-                st.session_state["gb_force_ids"] = list(checked)
-                st.session_state["gb_pre_posts"] = []
-                st.success(f"{len(checked)} Posts zum Download markiert. Starte jetzt den normalen Download.")
+        _gen = st.session_state.get("gb_pre_gen", 0)
+        checked = st.session_state.setdefault("gb_pre_checked", set())
+        _pc1, _pc2, _pc3 = st.columns([2, 1, 1])
+        _pc1.caption(f"Preload: {len(pre_posts)} Posts · {len(checked)} angehakt")
+        if _pc2.button("Alle", key="gb_chk_all", use_container_width=True):
+            checked.update(p["id"] for p in pre_posts)
+            for p in pre_posts:
+                st.session_state[f"gbchk_{_gen}_{p['id']}"] = True
+        if _pc3.button("Keine", key="gb_chk_none", use_container_width=True):
+            checked.clear()
+            for p in pre_posts:
+                st.session_state[f"gbchk_{_gen}_{p['id']}"] = False
+        with st.container(height=min(gallery_h, 700), border=True):  # eigener Scrollbereich
+            cols = st.columns(GRID_COLS)
+            for i, p in enumerate(pre_posts):
+                with cols[i % GRID_COLS]:
+                    if p.get("thumb") and Path(p["thumb"]).is_file():
+                        st.image(p["thumb"], use_container_width=True)
+                    else:
+                        st.caption(f"ID {p['id']} (keine Vorschau)")
+                    _k = f"gbchk_{_gen}_{p['id']}"
+                    st.session_state.setdefault(_k, p["id"] in checked)
+                    if st.checkbox(f"#{p['id']}", key=_k):
+                        checked.add(p["id"])
+                    else:
+                        checked.discard(p["id"])
+        if st.button(f"⬇ Download checked ({len(checked)})", type="primary", use_container_width=True,
+                     key="gb_dl_checked"):
+            if not checked:
+                st.warning("Bitte mindestens einen Post anhaken.")
             else:
-                st.warning("Bitte Zielordner wählen und mindestens einen Post anhaken.")
+                # startet den Download direkt (Ablauf unten), Zielordner/Typ werden dort geprüft
+                st.session_state["gb_force_ids"] = [p["id"] for p in pre_posts if p["id"] in checked]
+                cd_btn = True
         st.markdown("---")
     if st.session_state.media_list:
         _n_all = len(st.session_state.media_list)
@@ -1268,12 +1299,15 @@ elif cd_btn:
     jobs, bad = [], []  # (URL, Quelle, Ordnername)
     _tgt, _wv, _wi = dl_target, want_videos, want_images
     _is_gb = source == "Gelbooru"
+    # Auswahl aus dem Preload gilt nur für genau diesen Lauf (auch wenn er gleich an einer Prüfung scheitert)
+    _force = None if _redo else st.session_state.pop("gb_force_ids", None)
     if _redo:
         jobs = [(_redo["url"], _redo["source"], _redo["label"])]
         _tgt, _wv, _wi = Path(_redo["target"]), bool(_redo.get("videos", True)), bool(_redo.get("images", False))
         _is_gb = _redo["source"] == "gelbooru"
     elif source == "Gelbooru":
-        r = core.build_gelbooru(gb_tags, want_videos, want_images)
+        r = (st.session_state.get("gb_pre_job") if _force
+             else core.build_gelbooru(gb_tags, want_videos, want_images))
         if r:
             jobs.append((r[0], "gelbooru", r[1]))
     else:
@@ -1284,6 +1318,7 @@ elif cd_btn:
                     jobs.append((r[0], r[2], r[1]))
                 else:
                     bad.append(line.strip())
+    _had_jobs = bool(jobs)
     if not (_wv or _wi):
         jobs = []
         with progress_area:
@@ -1296,7 +1331,7 @@ elif cd_btn:
         if bad:
             st.warning("Kein gültiger Album-Link (erwartet: https://cyberdrop.xx/a/… oder "
                        "https://turbo.xx/a/… oder https://bunkr.xx/a/…): " + ", ".join(bad))
-        if not jobs and not bad and (_wv or _wi):
+        if not _had_jobs and not bad and (_wv or _wi):
             st.warning("Bitte mindestens einen Suchbegriff eingeben." if source == "Gelbooru"
                        else "Bitte mindestens einen Album-Link eingeben.")
     if jobs:
@@ -1308,7 +1343,10 @@ elif cd_btn:
                 st.markdown(f"**{src} · {key}**")
                 bar, status, note = st.progress(0.0), st.empty(), st.empty()
             try:
-                only = st.session_state.pop("gb_force_ids", None) if src == "gelbooru" else None
+                only = _force if src == "gelbooru" else None
+                if only:  # erledigte Auswahl abhaken; die Vorschau bleibt für weitere Downloads stehen
+                    st.session_state["gb_pre_checked"] = set()
+                    st.session_state["gb_pre_gen"] = st.session_state.get("gb_pre_gen", 0) + 1
                 done, folder, state = core.download_gallerydl(
                     url, src, key, out_root, _wv, _wi, sleep, int(limit), extra,
                     bar, status, note, gallery, target_dir=_tgt, only_ids=only)
@@ -1321,6 +1359,10 @@ elif cd_btn:
                        f"Ordner: {rel(folder)}")
                 if state.get("excluded"):
                     msg += f" {state['excluded']} wegen ausgeschlossener Tags übersprungen."
+                if state.get("wrongtype"):
+                    msg += f" {state['wrongtype']} übersprungen (Typ nicht gewählt: Videos/Bilder)."
+                if state.get("nofile") and only:
+                    msg += f" {state['nofile']} ohne ladbare Originaldatei."
                 status.success(msg)
                 if state.get("lowres"):
                     note.warning("Achtung: Bei diesen Bildern passt die Auflösung nicht zur Angabe der "

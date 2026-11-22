@@ -988,111 +988,188 @@ def _gb_fetch(sess, file_url: str, dest: Path) -> None:
             time.sleep(2 * (attempt + 1))
 
 
-def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "") -> list[dict]:
-    """Lädt so viele Seiten von Gelbooru, bis N Seiten mit *ungesehenen* Posts zusammengekommen sind.
-    Bereits gesehene Posts werden komplett übersprungen.
-    Merkt sich die letzte gescannte Seite, damit der nächste Aufruf dort weitermacht."""
+# ---- Gelbooru Preload / Seen-Liste ----------------------------------------------------
+# Die Seen-Liste liegt in einer eigenen, kompakten Datei. In settings.json (indent=2) würde sie bei jeder
+# Einstellungsänderung komplett neu geschrieben (bis 50k Zeilen).
+GB_SEEN_FILE = BASE_DIR / "gb_seen.json"
+GB_SEEN_MAX = 50000
+GB_WEB_PAGE = 42    # Beiträge pro Webseite (ohne Konto)
+GB_API_PAGE = 100   # Beiträge pro API-Abfrage
+GB_API_MAX_PID = 200  # Gelbooru blättert per pid nur 200 Seiten weit
+_gb_seen_lock = _threading.Lock()
+
+
+def _gb_seen_load() -> list[str]:
+    try:
+        data = json.loads(GB_SEEN_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return [str(x) for x in data]
+    except (OSError, json.JSONDecodeError):
+        pass
+    old = SAVED.get("gb_seen_ids")  # alte Ablage in settings.json übernehmen
+    if isinstance(old, list):
+        return [str(x) for x in old]
+    return []
+
+
+def _gb_seen_save(ids: list[str]) -> None:
+    try:
+        GB_SEEN_FILE.write_text(json.dumps(ids, separators=(",", ":")), encoding="utf-8")
+    except OSError:
+        return
+    if "gb_seen_ids" in SAVED:  # nach dem Umzug aus settings.json entfernen
+        SAVED.pop("gb_seen_ids", None)
+        save_settings(SAVED)
+
+
+def gelbooru_seen_count() -> int:
+    return len(_gb_seen_load())
+
+
+def _gb_query_key(gb: "_GB") -> str:
+    return " ".join(sorted(gb.q.get("tags", "").split())) or "(alle)"
+
+
+def _gb_offset_get(qkey: str) -> int:
+    d = SAVED.get("gb_preload_pos")
+    try:
+        return max(0, int(d.get(qkey, 0))) if isinstance(d, dict) else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _gb_offset_set(qkey: str, offset: int) -> None:
+    d = dict(SAVED.get("gb_preload_pos") or {})
+    if offset > 0:
+        d[qkey] = int(offset)
+    else:
+        d.pop(qkey, None)
+    persist(gb_preload_pos=d)
+
+
+def reset_gelbooru_preload(url: str) -> None:
+    """Setzt den Seiten-Zähler des Preloads für genau diese Suche zurück."""
+    _gb_offset_set(_gb_query_key(_GB(url)), 0)
+
+
+def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "") -> dict:
+    """Sammelt bis zu pages*42 *ungesehene* Posts (mit lokal gespeichertem Vorschaubild).
+    Bereits gesehene Posts werden übersprungen. Die Position wird pro Suche gemerkt (als Beitrags-Offset,
+    damit der Wechsel zwischen API und Webseiten nicht durcheinanderkommt); der nächste Aufruf macht dort
+    weiter. Rückgabe: {"posts": [...], "end": bool, "error": str}."""
     import tempfile
+    from concurrent.futures import ThreadPoolExecutor
+
     gb = _GB(url, user_id, api_key)
-    seen = set(SAVED.get("gb_seen_ids", []))
-    # Startseite merken, damit der zweite Preload nicht wieder bei 0 anfängt
-    start_pid = int(SAVED.get("gb_preload_pid", 0))
-    results = []
-    seen_local = set()
+    qkey = _gb_query_key(gb)
+    seen = set(_gb_seen_load())
+    offset = _gb_offset_get(qkey)
+    results: list[dict] = []
+    seen_local: set = set()
     thumb_dir = Path(tempfile.gettempdir()) / "dlscript_gb_thumbs"
     thumb_dir.mkdir(exist_ok=True)
-    target = pages * 42
-    max_pages_to_scan = max(pages * 20, 40)
+    target = max(1, int(pages)) * GB_WEB_PAGE
+    max_requests = max(int(pages) * 20, 40)
+    end, error, requests_done = False, "", 0
 
-    def _save_thumb(thumb_url: str, post_id: str) -> str:
-        if not thumb_url:
-            return ""
-        dest = thumb_dir / f"{post_id}.jpg"
-        if dest.exists():
-            return str(dest)
-        try:
-            r = gb.s.get(thumb_url, timeout=15)
-            if r.ok and r.content:
-                dest.write_bytes(r.content)
-                return str(dest)
-        except Exception:
-            pass
-        return ""
+    def take(pid_str: str, thumb_url: str, extra: dict) -> bool:
+        """True, wenn das Ziel erreicht ist."""
+        if not pid_str or pid_str in seen or pid_str in seen_local:
+            return False
+        seen_local.add(pid_str)
+        results.append({"id": pid_str, "thumb_url": thumb_url, **extra})
+        return len(results) >= target
 
-    pid = start_pid
-    empty_streak = 0
-    while len(results) < target and (pid - start_pid) < max_pages_to_scan:
+    while len(results) < target and requests_done < max_requests:
+        page_size = GB_API_PAGE if gb.api else GB_WEB_PAGE
+        page = offset // page_size
+        if gb.api and page >= GB_API_MAX_PID:
+            error = (f"Gelbooru blättert über die API nur {GB_API_MAX_PID} Seiten weit. "
+                     "'Preload löschen' setzt den Zähler zurück.")
+            break
+        requests_done += 1
+        full = False
         try:
-            found_on_page = 0
             if gb.api:
-                raw = gb.api_posts(gb.q.get("tags", ""), pid)
-                for p in raw:
-                    pid_str = str(p.get("id", ""))
-                    if pid_str in seen or pid_str in seen_local:
-                        continue
-                    seen_local.add(pid_str)
-                    thumb_url = _gb_unescape(p.get("preview_url", "") or p.get("sample_url", ""))
-                    local = _save_thumb(thumb_url, pid_str)
-                    results.append({
-                        "id": pid_str,
-                        "thumb": local,
-                        "tags": [_gb_unescape(t) for t in str(p.get("tags", "")).split()],
-                        "rating": p.get("rating", ""),
-                        "file_url": _gb_unescape(p.get("file_url", "")),
-                    })
-                    found_on_page += 1
-                    if len(results) >= target:
+                raw = gb.api_posts(gb.q.get("tags", ""), page)
+                for n, p in enumerate(raw):
+                    thumb = _gb_unescape(p.get("preview_url", "") or p.get("sample_url", ""))
+                    if take(str(p.get("id", "")), thumb, {
+                            "tags": [_gb_unescape(t) for t in str(p.get("tags", "")).split()],
+                            "rating": p.get("rating", ""), "file_url": _gb_unescape(p.get("file_url", ""))}):
+                        full = n < len(raw) - 1
                         break
+                n_page = len(raw)
             else:
-                r = gb.get({**gb.q, "page": "post", "s": "list", "pid": str(pid)})
+                r = gb.get({**gb.q, "page": "post", "s": "list", "pid": str(page * GB_WEB_PAGE)})
                 if r.status_code != 200:
-                    break
+                    raise RuntimeError(f"Gelbooru antwortet mit Status {r.status_code}.")
                 blocks = re.findall(
-                    r'<a[^>]+href=["\']([^"\']*id=(\d+)[^"\']*)["\'][^>]*>\s*<img[^>]+src=["\']([^"\']+)["\']',
-                    r.text, re.I | re.S
-                )
-                for href, i, thumb in blocks:
-                    if i in seen or i in seen_local:
-                        continue
-                    seen_local.add(i)
+                    r'<a[^>]+href=["\']([^"\']*[?&;]id=(\d+)[^"\']*)["\'][^>]*>\s*<img[^>]+src=["\']([^"\']+)["\']',
+                    r.text, re.I | re.S)
+                blocks = list(dict.fromkeys((i, t) for _h, i, t in blocks))
+                for n, (i, thumb) in enumerate(blocks):
+                    thumb = _gb_unescape(thumb)
                     if thumb.startswith("//"):
                         thumb = "https:" + thumb
                     elif thumb.startswith("/"):
                         thumb = gb.root + thumb
-                    local = _save_thumb(thumb, i)
-                    results.append({"id": i, "thumb": local, "tags": [], "rating": "", "file_url": ""})
-                    found_on_page += 1
-                    if len(results) >= target:
+                    if take(i, thumb, {"tags": [], "rating": "", "file_url": ""}):
+                        full = n < len(blocks) - 1
                         break
-            if found_on_page == 0:
-                empty_streak += 1
-                if empty_streak >= 6:
-                    break
-            else:
-                empty_streak = 0
-        except Exception:
+                n_page = len(blocks)
+        except Exception as e:  # noqa: BLE001
+            error = str(e)[:200]
             break
-        pid += 1
-    # Nächsten Startpunkt merken
-    persist(gb_preload_pid=pid)
-    return results
+        if full:
+            break  # Seite nicht fertig gelesen -> beim nächsten Mal wieder hier anfangen (Gesehene fallen raus)
+        if n_page == 0:
+            end = True
+            break
+        offset = (page + 1) * page_size
+        if n_page < page_size:
+            end = True
+            break
+    _gb_offset_set(qkey, offset)
+
+    def _save_thumb(p: dict) -> None:
+        url_, pid_ = p.pop("thumb_url", ""), p["id"]
+        p["thumb"] = ""
+        if not url_:
+            return
+        dest = thumb_dir / f"{pid_}.jpg"
+        if dest.is_file() and dest.stat().st_size > 0:
+            p["thumb"] = str(dest)
+            return
+        try:
+            r = gb.s.get(url_, timeout=15)
+            if r.ok and r.content and r.headers.get("content-type", "image").startswith("image"):
+                dest.write_bytes(r.content)
+                p["thumb"] = str(dest)
+        except Exception:  # noqa: BLE001
+            pass
+
+    with ThreadPoolExecutor(max_workers=8) as ex:  # Vorschaubilder parallel holen
+        list(ex.map(_save_thumb, results))
+    return {"posts": results, "end": end, "error": error}
 
 
 def mark_gelbooru_seen(ids: list[str]) -> None:
-    """Markiert Posts als gesehen/gecheckt, damit sie nicht mehr in Preload erscheinen."""
-    seen = set(SAVED.get("gb_seen_ids", []))
-    seen.update(ids)
-    # Begrenze auf die letzten 50k, damit die Datei nicht explodiert
-    if len(seen) > 50000:
-        seen = set(list(seen)[-40000:])
-    persist(gb_seen_ids=list(seen))
+    """Markiert Posts als gesehen, damit sie nicht mehr im Preload erscheinen (älteste fallen zuerst raus)."""
+    with _gb_seen_lock:
+        cur = _gb_seen_load()
+        have = set(cur)
+        cur += [str(i) for i in dict.fromkeys(ids) if str(i) not in have]
+        if len(cur) > GB_SEEN_MAX:
+            cur = cur[-int(GB_SEEN_MAX * 0.8):]
+        _gb_seen_save(cur)
 
 
 def unmark_gelbooru_seen(ids: list[str]) -> None:
     """Entfernt Posts wieder aus der Seen-Liste, damit sie beim nächsten Preload erneut erscheinen."""
-    seen = set(SAVED.get("gb_seen_ids", []))
-    seen.difference_update(ids)
-    persist(gb_seen_ids=list(seen))
+    drop = {str(i) for i in ids}
+    with _gb_seen_lock:
+        _gb_seen_save([i for i in _gb_seen_load() if i not in drop])
 
 
 def download_gelbooru(url, key, folder, want_videos, want_images, sleep, limit, bar, status, gallery,
@@ -1123,9 +1200,9 @@ def download_gelbooru(url, key, folder, want_videos, want_images, sleep, limit, 
         return not lim or state["done"] + state["skipped"] < lim
 
     def work(post: dict):
-        """Läuft im Hintergrund-Thread: (Webseite lesen,) Datei laden, Tags einbetten."""
-        if not gb.api:
-            post = gb.web_post(post["id"]) or {"id": post["id"], "file_url": "", "tags": [], "cats": {}}
+        """Läuft im Hintergrund-Thread: (Beitrag nachschlagen,) Datei laden, Tags einbetten."""
+        if not post.get("file_url"):  # nur die ID bekannt (Webseiten-Modus oder Auswahl aus dem Preload)
+            post = lookup(str(post["id"])) or {"id": post["id"], "file_url": "", "tags": [], "cats": {}}
         file_url = post.get("file_url", "")
         if not file_url or "/samples/" in file_url or "/thumbnails/" in file_url or "sample_" in file_url:
             return "nofile", post, None
@@ -1161,16 +1238,29 @@ def download_gelbooru(url, key, folder, want_videos, want_images, sleep, limit, 
                 "source": _gb_unescape(p.get("source", "")), "score": p.get("score"),
                 "created_at": p.get("created_at", ""), "md5": p.get("md5", "")}
 
+    def lookup(post_id: str) -> dict | None:
+        """Einen einzelnen Beitrag per ID holen: mit Konto über die API, sonst über die Beitragsseite."""
+        if gb.api:
+            raw = gb.api_posts(f"id:{post_id}", 0)
+            if not raw:
+                return None
+            p = api_post(raw[0])
+            typ = gb.tag_types(p["tags"])
+            for t in p["tags"]:
+                p["cats"].setdefault(typ.get(t, "general"), []).append(t)
+            return p
+        return gb.web_post(post_id)
+
     status.info(f"{label_txt}: Suche läuft ({how}) …")
     pid, last_id, pages = 0, None, 0
     ex = ThreadPoolExecutor(max_workers=GB_WORKERS)
-    only_set = set(str(i) for i in (only_ids or []))
+    only_list = list(dict.fromkeys(str(i) for i in (only_ids or [])))
     try:
-        if only_set:
-            # Direkt die ausgewählten IDs laden
-            posts = [{"id": i} for i in only_set]
-            todo = [p for p in posts if str(p["id"]) not in have]
-            state["skipped"] += len(posts) - len(todo)
+        if only_list:
+            # Nur die im Preload angehakten IDs laden (ohne durch Seiten zu blättern, ohne Limit)
+            todo = [{"id": i} for i in only_list if i not in have]
+            state["skipped"] += len(only_list) - len(todo)
+            total = len(todo)
             running = set()
             it = iter(todo)
             while True:
@@ -1185,21 +1275,29 @@ def download_gelbooru(url, key, folder, want_videos, want_images, sleep, limit, 
                 for f in finished:
                     try:
                         kind, post, dest = f.result()
-                    except Exception:
+                    except Exception:  # noqa: BLE001
                         state["errors"] += 1
                         continue
                     if kind in ("done", "lowres"):
                         state["done"] += 1
-                        if dest:
-                            gallery.add(str(dest))
+                        have.add(str(post["id"]))
+                        gallery.add(str(dest))
                         if kind == "lowres":
-                            state["lowres"].append(post["id"])
+                            state["lowres"].append(dest.name)
                     elif kind == "skipped":
                         state["skipped"] += 1
                     elif kind == "excluded":
                         state["excluded"] += 1
                     elif kind == "nofile":
                         state["nofile"] += 1
+                    elif kind == "ext":
+                        state["wrongtype"] = state.get("wrongtype", 0) + 1
+                set_progress(bar, (state["done"] + state["errors"] + state["nofile"] + state["excluded"]
+                                   + state.get("wrongtype", 0)) / max(1, total),
+                             f"{state['done']} von {total} Dateien geladen")
+                status.info(f"{label_txt}: {state['done']} von {total} ausgewählten geladen ({how}) …")
+            if state["done"] == 0 and state["errors"] and total:
+                raise RuntimeError(f"Gelbooru: {state['errors']} Dateien konnten nicht geladen werden (Netzwerk?).")
             return state["done"], folder, state
 
         while budget_left():
