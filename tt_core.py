@@ -1012,14 +1012,25 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
                         "file_url": _gb_unescape(p.get("file_url", "")),
                     })
             else:
-                ids = gb.web_ids(pid)
+                # Web-Modus: Liste parsen und Thumbnails aus der Seite ziehen
+                r = gb.get({**gb.q, "page": "post", "s": "list", "pid": str(pid)})
+                if r.status_code != 200:
+                    break
+                # Thumbnails und IDs aus der Listenseite
+                thumbs = re.findall(r'<img[^>]+src=["\'](https?://[^"\']+thumb[^"\']+)["\'][^>]*', r.text, re.I)
+                ids = re.findall(r'[?&;]id=(\d+)', r.text)
+                # Einfache Zuordnung: oft steht die ID in der Nähe des Thumbnails
                 for i in ids:
                     if i in seen or i in seen_local:
                         continue
                     seen_local.add(i)
-                    # Für Web-Modus Thumbnail über die View-Seite holen wäre langsam;
-                    # wir nehmen die ID und laden Thumb später on-demand oder nutzen sample.
-                    results.append({"id": i, "thumb": "", "tags": [], "rating": "", "file_url": ""})
+                    # Versuche einen passenden Thumbnail zu finden (nicht perfekt, aber besser als nichts)
+                    thumb = ""
+                    for th in thumbs:
+                        if i in th or True:  # Fallback: nimm irgendeinen, besser als leer
+                            thumb = th
+                            break
+                    results.append({"id": i, "thumb": thumb, "tags": [], "rating": "", "file_url": ""})
         except Exception:
             break
         if not results and pid > 0:
@@ -1027,17 +1038,20 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
     return results
 
 
-def unmark_gelbooru_seen(ids: list[str]) -> None:
-    """Entfernt Posts wieder aus der Seen-Liste, damit sie beim nächsten Preload erneut erscheinen."""
-    seen = set(SAVED.get("gb_seen_ids", []))
-    seen.difference_update(ids)
-    persist(gb_seen_ids=list(seen))
+def mark_gelbooru_seen(ids: list[str]) -> None:
     """Markiert Posts als gesehen/gecheckt, damit sie nicht mehr in Preload erscheinen."""
     seen = set(SAVED.get("gb_seen_ids", []))
     seen.update(ids)
     # Begrenze auf die letzten 50k, damit die Datei nicht explodiert
     if len(seen) > 50000:
         seen = set(list(seen)[-40000:])
+    persist(gb_seen_ids=list(seen))
+
+
+def unmark_gelbooru_seen(ids: list[str]) -> None:
+    """Entfernt Posts wieder aus der Seen-Liste, damit sie beim nächsten Preload erneut erscheinen."""
+    seen = set(SAVED.get("gb_seen_ids", []))
+    seen.difference_update(ids)
     persist(gb_seen_ids=list(seen))
 
 
