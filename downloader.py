@@ -706,7 +706,8 @@ with col_left:
             st.markdown("---")
             st.markdown("**Preload (auswählen vor dem Download)**")
             pre_pages = st.number_input("Seiten vorladen (je ~42 Posts)", 1, 20, 2, key="gb_pre_pages")
-            if st.button("🔍 Preload starten", use_container_width=True, key="gb_preload"):
+            c_pre, c_clear = st.columns(2)
+            if c_pre.button("🔍 Preload starten", use_container_width=True, key="gb_preload"):
                 with st.spinner("Lade Vorschau …"):
                     try:
                         url, key = core.build_gelbooru(gb_tags, want_videos, want_images)
@@ -717,32 +718,13 @@ with col_left:
                             core.mark_gelbooru_seen([p["id"] for p in posts])
                     except Exception as e:
                         st.error(f"Preload fehlgeschlagen: {e}")
-            pre_posts = st.session_state.get("gb_pre_posts", [])
-            if pre_posts:
-                st.caption(f"{len(pre_posts)} neue Posts (bereits gesehene ausgeblendet)")
-                cols = st.columns(4)
-                checked = st.session_state.get("gb_pre_checked", set())
-                for i, p in enumerate(pre_posts):
-                    with cols[i % 4]:
-                        if p.get("thumb"):
-                            st.image(p["thumb"], use_container_width=True)
-                        else:
-                            st.caption(f"ID {p['id']}")
-                        is_chk = st.checkbox(f"#{p['id']}", value=p["id"] in checked, key=f"gbchk_{i}_{p['id']}")
-                        if is_chk:
-                            checked.add(p["id"])
-                        else:
-                            checked.discard(p["id"])
-                st.session_state["gb_pre_checked"] = checked
-                if st.button(f"⬇ Download checked ({len(checked)})", type="primary", use_container_width=True, key="gb_dl_checked"):
-                    if checked and dl_target:
-                        core.mark_gelbooru_seen(list(checked))
-                        # Nur die gecheckten IDs als "limit" weitergeben – hier vereinfacht über eine spezielle URL
-                        st.session_state["gb_force_ids"] = list(checked)
-                        st.session_state["gb_pre_posts"] = []
-                        st.success(f"{len(checked)} Posts zum Download markiert. Starte jetzt den normalen Download.")
-                    else:
-                        st.warning("Bitte Zielordner wählen und mindestens einen Post anhaken.")
+            if c_clear.button("🗑 Preload löschen (wieder anzeigen)", use_container_width=True, key="gb_clear"):
+                ids = [p["id"] for p in st.session_state.get("gb_pre_posts", [])]
+                if ids:
+                    core.unmark_gelbooru_seen(ids)
+                st.session_state["gb_pre_posts"] = []
+                st.session_state["gb_pre_checked"] = set()
+                st.success("Preload geleert – Posts erscheinen beim nächsten Mal wieder.")
 
         go = st.button("⬇ Download starten", type="primary", use_container_width=True)
         start = go and source == "TikTok"
@@ -1217,6 +1199,31 @@ if _lm:
 # ==========================================================================
 with col_right:
     st.subheader("Galerie")
+    pre_posts = st.session_state.get("gb_pre_posts", [])
+    if pre_posts:
+        st.caption(f"Preload: {len(pre_posts)} Posts")
+        checked = st.session_state.get("gb_pre_checked", set())
+        cols = st.columns(4)
+        for i, p in enumerate(pre_posts):
+            with cols[i % 4]:
+                if p.get("thumb"):
+                    st.image(p["thumb"], use_container_width=True)
+                else:
+                    st.caption(f"ID {p['id']}")
+                is_chk = st.checkbox(f"#{p['id']}", value=p["id"] in checked, key=f"gbchk_{i}_{p['id']}")
+                if is_chk:
+                    checked.add(p["id"])
+                else:
+                    checked.discard(p["id"])
+        st.session_state["gb_pre_checked"] = checked
+        if st.button(f"⬇ Download checked ({len(checked)})", type="primary", use_container_width=True, key="gb_dl_checked"):
+            if checked and dl_target:
+                st.session_state["gb_force_ids"] = list(checked)
+                st.session_state["gb_pre_posts"] = []
+                st.success(f"{len(checked)} Posts zum Download markiert. Starte jetzt den normalen Download.")
+            else:
+                st.warning("Bitte Zielordner wählen und mindestens einen Post anhaken.")
+        st.markdown("---")
     if st.session_state.media_list:
         _n_all = len(st.session_state.media_list)
         t1, t2 = st.columns([3, 2])

@@ -1027,7 +1027,11 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
     return results
 
 
-def mark_gelbooru_seen(ids: list[str]) -> None:
+def unmark_gelbooru_seen(ids: list[str]) -> None:
+    """Entfernt Posts wieder aus der Seen-Liste, damit sie beim nächsten Preload erneut erscheinen."""
+    seen = set(SAVED.get("gb_seen_ids", []))
+    seen.difference_update(ids)
+    persist(gb_seen_ids=list(seen))
     """Markiert Posts als gesehen/gecheckt, damit sie nicht mehr in Preload erscheinen."""
     seen = set(SAVED.get("gb_seen_ids", []))
     seen.update(ids)
