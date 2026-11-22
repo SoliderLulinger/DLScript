@@ -728,7 +728,7 @@ with col_left:
                             st.image(p["thumb"], use_container_width=True)
                         else:
                             st.caption(f"ID {p['id']}")
-                        is_chk = st.checkbox(f"#{p['id']}", value=p["id"] in checked, key=f"gbchk_{p['id']}")
+                        is_chk = st.checkbox(f"#{p['id']}", value=p["id"] in checked, key=f"gbchk_{i}_{p['id']}")
                         if is_chk:
                             checked.add(p["id"])
                         else:

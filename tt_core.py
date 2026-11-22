@@ -994,14 +994,16 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
     gb = _GB(url, user_id, api_key)
     seen = set(SAVED.get("gb_seen_ids", []))
     results = []
+    seen_local = set()
     for pid in range(pages):
         try:
             if gb.api:
                 raw = gb.api_posts(gb.q.get("tags", ""), pid)
                 for p in raw:
                     pid_str = str(p.get("id", ""))
-                    if pid_str in seen:
+                    if pid_str in seen or pid_str in seen_local:
                         continue
+                    seen_local.add(pid_str)
                     results.append({
                         "id": pid_str,
                         "thumb": _gb_unescape(p.get("preview_url", "") or p.get("sample_url", "")),
@@ -1012,8 +1014,9 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
             else:
                 ids = gb.web_ids(pid)
                 for i in ids:
-                    if i in seen:
+                    if i in seen or i in seen_local:
                         continue
+                    seen_local.add(i)
                     # Für Web-Modus Thumbnail über die View-Seite holen wäre langsam;
                     # wir nehmen die ID und laden Thumb später on-demand oder nutzen sample.
                     results.append({"id": i, "thumb": "", "tags": [], "rating": "", "file_url": ""})
