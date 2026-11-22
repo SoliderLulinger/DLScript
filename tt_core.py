@@ -1012,24 +1012,24 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
                         "file_url": _gb_unescape(p.get("file_url", "")),
                     })
             else:
-                # Web-Modus: Liste parsen und Thumbnails aus der Seite ziehen
+                # Web-Modus: Liste parsen und Thumbnails besser zuordnen
                 r = gb.get({**gb.q, "page": "post", "s": "list", "pid": str(pid)})
                 if r.status_code != 200:
                     break
-                # Thumbnails und IDs aus der Listenseite
-                thumbs = re.findall(r'<img[^>]+src=["\'](https?://[^"\']+thumb[^"\']+)["\'][^>]*', r.text, re.I)
-                ids = re.findall(r'[?&;]id=(\d+)', r.text)
-                # Einfache Zuordnung: oft steht die ID in der Nähe des Thumbnails
-                for i in ids:
+                # Finde Thumbnail-Blöcke: <a ... id=123 ...><img src="thumb..."
+                blocks = re.findall(
+                    r'<a[^>]+href=["\'][^"\']*id=(\d+)[^"\']*["\'][^>]*>\s*<img[^>]+src=["\']([^"\']+)["\']',
+                    r.text, re.I | re.S
+                )
+                for i, thumb in blocks:
                     if i in seen or i in seen_local:
                         continue
                     seen_local.add(i)
-                    # Versuche einen passenden Thumbnail zu finden (nicht perfekt, aber besser als nichts)
-                    thumb = ""
-                    for th in thumbs:
-                        if i in th or True:  # Fallback: nimm irgendeinen, besser als leer
-                            thumb = th
-                            break
+                    # Stelle sicher, dass die URL absolut ist
+                    if thumb.startswith("//"):
+                        thumb = "https:" + thumb
+                    elif thumb.startswith("/"):
+                        thumb = gb.root + thumb
                     results.append({"id": i, "thumb": thumb, "tags": [], "rating": "", "file_url": ""})
         except Exception:
             break
