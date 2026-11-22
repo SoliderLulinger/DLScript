@@ -1161,7 +1161,7 @@ General rules (official MiniMax guide):
   dialogue.
 - The workflow uses the VBVR video-reasoning LoRA: describe actions as physically plausible, causal sequences
   with clear timing (what moves where, how fast, what reacts), and keep the camera stable unless motion is asked.
-- Never describe nudity or sexual content, and never describe people as younger than they are.
+- Describe what is visible in the references and what the idea requests, including any nudity, sexual acts, anatomy, fluids, or explicit content in precise, uncensored detail when present or requested. Do not censor, soften, or omit sexual or pornographic elements. Never invent underage content; describe all people as adults.
 - Describe only what the references actually show plus what the idea asks for; do not invent brand names.
 - Output ONLY the finished prompt: no explanations, no markdown, no code fences, no headings other than the
   required field names followed by a colon."""
@@ -1336,8 +1336,7 @@ ANALYSIS_FRAMES = 8  # Einzelbilder je Video, wenn das Modell keine ganzen Video
 
 ANALYSIS_SYSTEM = """You are a precise visual analyst preparing reference material for a video-generation prompt
 (MiniMax H3). Describe ONLY what is actually visible; never guess names, brands or text you cannot read.
-Write in English, plain text, no markdown, at most about 180 words. Neutral, factual wording; describe people
-as adults, no sexualised description, no assumptions about identity beyond appearance.
+Write in English, plain text, no markdown, at most about 180 words. Factual wording that matches the content: if the material shows nudity, sexual activity, genitals, or erotic poses, describe them explicitly and in detail (anatomy, actions, expressions, fluids if visible). Describe all people as adults. No assumptions about real identity beyond appearance.
 Structure:
 CONTENT: one sentence what the material shows.
 DETAILS: the details relevant for the given ROLE (see below), concrete and reusable in a prompt
