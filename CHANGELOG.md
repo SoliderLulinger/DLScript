@@ -1,5 +1,12 @@
 # Änderungsprotokoll
 
+## 1.3.3-beta (2026-11-22)
+- **Gelbooru: alle Tags des Beitrags werden in den Metadaten hinterlegt** (alle Tags, die auf der Gelbooru-Seite
+  stehen, auch Künstler/Charakter/Copyright). Bei JPEG und PNG als XMP-Stichwörter direkt in der Datei, ohne
+  Neu-Kodierung (Pixel bleiben unverändert); bei Videos per ffmpeg (`keywords`/`comment`, ohne Neu-Kodierung), falls
+  ffmpeg installiert ist. Zusätzlich je Ordner `tags.json` (Dateiname → Tags) für alle Formate (WebP, GIF, Videos
+  ohne ffmpeg). Gilt mit und ohne API-Key.
+
 ## 1.3.2-beta (2026-11-22)
 - **Gelbooru: Tags ausschließen** mit Minus, z. B. `-black_hair`. Gelbooru filtert serverseitig; beim Laden ohne
   API-Key wird zusätzlich auf der Beitragsseite geprüft und Material mit ausgeschlossenem Tag übersprungen.

@@ -647,6 +647,81 @@ def ensure_gallery_dl(status=None) -> None:
                            + (r.stderr or "")[-200:])
 
 
+# ---- Tags in den Metadaten ---------------------------------------------------------------
+def _xmp_packet(tags: list) -> bytes:
+    from xml.sax.saxutils import escape
+    items = "".join(f"<rdf:li>{escape(t)}</rdf:li>" for t in tags)
+    return ('<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            '<rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:subject><rdf:Bag>'
+            f'{items}</rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>'
+            ).encode("utf-8")
+
+
+def _embed_tags_file(path: Path, tags: list) -> bool:
+    """Schreibt die Tags verlustfrei in die Datei (JPEG/PNG: XMP-Stichwörter; MP4/WebM/MKV/MOV: per
+    ffmpeg ohne Neu-Kodierung, falls ffmpeg installiert ist). Das Bild/Video selbst bleibt unverändert."""
+    import struct
+    import zlib
+    import shutil
+    ext = path.suffix.lower()
+    try:
+        if ext in (".jpg", ".jpeg"):
+            data = path.read_bytes()
+            if data[:2] != b"\xff\xd8" or b"http://ns.adobe.com/xap/1.0/\x00" in data[:70000]:
+                return False
+            body = b"http://ns.adobe.com/xap/1.0/\x00" + _xmp_packet(tags)
+            if len(body) > 65000:
+                return False
+            seg = b"\xff\xe1" + struct.pack(">H", len(body) + 2) + body
+            pos = 2
+            if data[2:4] == b"\xff\xe0":  # JFIF-Block zuerst lassen
+                pos = 4 + struct.unpack(">H", data[4:6])[0]
+            path.write_bytes(data[:pos] + seg + data[pos:])
+            return True
+        if ext == ".png":
+            data = path.read_bytes()
+            if data[:8] != b"\x89PNG\r\n\x1a\n" or b"XML:com.adobe.xmp" in data:
+                return False
+            chunk_data = b"XML:com.adobe.xmp\x00\x00\x00\x00\x00" + _xmp_packet(tags)
+            chunk = (struct.pack(">I", len(chunk_data)) + b"iTXt" + chunk_data
+                     + struct.pack(">I", zlib.crc32(b"iTXt" + chunk_data) & 0xFFFFFFFF))
+            iend = data.rfind(b"IEND") - 4
+            path.write_bytes(data[:iend] + chunk + data[iend:])
+            return True
+        if ext in VIDEO_EXTS and shutil.which("ffmpeg"):
+            tmp = path.with_name(path.stem + ".tagtmp" + path.suffix)
+            txt = ", ".join(tags)
+            r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(path), "-map", "0",
+                                "-c", "copy", "-metadata", f"keywords={txt}", "-metadata", f"comment={txt}",
+                                str(tmp)], capture_output=True, timeout=300)
+            if r.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 0:
+                tmp.replace(path)
+                return True
+            tmp.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+def save_tags(path, tags) -> bool:
+    """Hinterlegt alle Tags eines Mediums: in der Datei selbst (wo verlustfrei möglich) und in
+    `tags.json` im selben Ordner (Dateiname -> Tags; deckt z. B. WebP/GIF und Videos ohne ffmpeg ab)."""
+    path = Path(path)
+    tags = [t for t in dict.fromkeys(str(t).strip() for t in (tags or [])) if t]
+    if not tags or not path.is_file():
+        return False
+    embedded = _embed_tags_file(path, tags)
+    side = path.parent / "tags.json"
+    try:
+        data = json.loads(side.read_text(encoding="utf-8")) if side.is_file() else {}
+    except (OSError, ValueError):
+        data = {}
+    data[path.name] = tags
+    side.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    return embedded
+
+
 def _gelbooru_nokey(url, key, folder, want_videos, want_images, sleep, limit, bar, status, gallery) -> tuple:
     """Gelbooru OHNE Konto/API-Key: liest die normalen Webseiten (Trefferliste -> Beitragsseite ->
     Originaldatei). Die offizielle API verlangt seit einiger Zeit einen Key, die Webseiten nicht."""
@@ -684,9 +759,10 @@ def _gelbooru_nokey(url, key, folder, want_videos, want_images, sleep, limit, ba
             if lim and state["done"] + state["skipped"] >= lim:
                 break
             vr = sess.get(f"{u.scheme}://{u.netloc}/index.php?page=post&s=view&id={pid_}", timeout=30)
-            page_tags = {_html.unescape(t).lower() for t in re.findall(
-                r'<li class="tag-type-[^"]*"[^>]*>.*?[?&;]tags=([^"&\s]+)', vr.text, re.S)}
-            page_tags = {t.replace("+", "_").replace("%20", "_") for t in page_tags}
+            from urllib.parse import unquote_plus
+            tag_list = [unquote_plus(_html.unescape(t)).strip().replace(" ", "_") for t in re.findall(
+                r'<li class="tag-type-[^"]*"[^>]*>.*?[?&;]tags=([^"&\s]+)', vr.text, re.S)]
+            page_tags = {t.lower() for t in tag_list}
             if excl & page_tags:
                 state["excluded"] += 1
                 continue
@@ -723,6 +799,7 @@ def _gelbooru_nokey(url, key, folder, want_videos, want_images, sleep, limit, ba
                                 state["lowres"].append(dest.name)
                     except Exception:  # noqa: BLE001
                         pass
+                save_tags(dest, tag_list)
                 state["done"] += 1
                 set_progress(bar, (state["done"] / lim) if lim else 0.0, f"{state['done']} Dateien geladen")
                 status.info(f"{label_txt}: {state['done']} Dateien geladen … (ohne API-Key)")
@@ -750,6 +827,8 @@ def download_gallerydl(url, source, key, out_root, want_videos, want_images, sle
            "--download-archive", str(folder / ".gdl_archive.sqlite"),
            "--sleep", str(max(0, int(sleep)))]
     cmd += ["--filter", ext_filter(want_videos, want_images)]
+    if source == "gelbooru":
+        cmd += ["--write-metadata"]  # liefert die Tags; die .json wird nach dem Einlesen gelöscht
     if limit and int(limit) > 0:
         cmd += ["--range", f"1-{int(limit)}"]
     for k_, v_ in (extra_opts or {}).items():
@@ -776,11 +855,24 @@ def download_gallerydl(url, source, key, out_root, want_videos, want_images, sle
             if not p.is_file():
                 tail = (tail + [line])[-6:]  # Meldungen von gallery-dl
                 continue
+            gb_tags = None
+            if source == "gelbooru":
+                mj = p.with_name(p.name + ".json")
+                try:
+                    if mj.is_file():
+                        meta = json.loads(mj.read_text(encoding="utf-8"))
+                        raw_t = meta.get("tags", "")
+                        gb_tags = raw_t.split() if isinstance(raw_t, str) else list(raw_t or [])
+                        mj.unlink()
+                except (OSError, ValueError):
+                    pass
             if not p.name.startswith(key + "_"):  # Dateiname enthält die Album-ID
                 new = p.with_name(f"{key}_{p.name}")
                 if not new.exists():
                     p.rename(new)
                     p = new
+            if gb_tags:
+                save_tags(p, gb_tags)
             state["done"] += 1
             set_progress(bar, (state["done"] / int(limit)) if limit and int(limit) > 0 else 0.0,
                          f"{state['done']} Dateien geladen")
