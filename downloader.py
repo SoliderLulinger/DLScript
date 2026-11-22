@@ -700,6 +700,50 @@ with col_left:
                           help="TikTok, Cyberdrop/Turbo/Bunkr: Pause nach jeder Datei. Gelbooru: Pause nur "
                                "zwischen den Trefferseiten, die Dateien selbst laden parallel.")
         persist(sleep=sleep)
+
+        # ---- Gelbooru Preload ----
+        if source == "Gelbooru":
+            st.markdown("---")
+            st.markdown("**Preload (auswählen vor dem Download)**")
+            pre_pages = st.number_input("Seiten vorladen (je ~42 Posts)", 1, 20, 2, key="gb_pre_pages")
+            if st.button("🔍 Preload starten", use_container_width=True, key="gb_preload"):
+                with st.spinner("Lade Vorschau …"):
+                    try:
+                        url, key = core.build_gelbooru(gb_tags, want_videos, want_images)
+                        posts = core.preload_gelbooru(url, int(pre_pages), gb_user, gb_key)
+                        st.session_state["gb_pre_posts"] = posts
+                        st.session_state["gb_pre_checked"] = set()
+                        if posts:
+                            core.mark_gelbooru_seen([p["id"] for p in posts])
+                    except Exception as e:
+                        st.error(f"Preload fehlgeschlagen: {e}")
+            pre_posts = st.session_state.get("gb_pre_posts", [])
+            if pre_posts:
+                st.caption(f"{len(pre_posts)} neue Posts (bereits gesehene ausgeblendet)")
+                cols = st.columns(4)
+                checked = st.session_state.get("gb_pre_checked", set())
+                for i, p in enumerate(pre_posts):
+                    with cols[i % 4]:
+                        if p.get("thumb"):
+                            st.image(p["thumb"], use_container_width=True)
+                        else:
+                            st.caption(f"ID {p['id']}")
+                        is_chk = st.checkbox(f"#{p['id']}", value=p["id"] in checked, key=f"gbchk_{p['id']}")
+                        if is_chk:
+                            checked.add(p["id"])
+                        else:
+                            checked.discard(p["id"])
+                st.session_state["gb_pre_checked"] = checked
+                if st.button(f"⬇ Download checked ({len(checked)})", type="primary", use_container_width=True, key="gb_dl_checked"):
+                    if checked and dl_target:
+                        core.mark_gelbooru_seen(list(checked))
+                        # Nur die gecheckten IDs als "limit" weitergeben – hier vereinfacht über eine spezielle URL
+                        st.session_state["gb_force_ids"] = list(checked)
+                        st.session_state["gb_pre_posts"] = []
+                        st.success(f"{len(checked)} Posts zum Download markiert. Starte jetzt den normalen Download.")
+                    else:
+                        st.warning("Bitte Zielordner wählen und mindestens einen Post anhaken.")
+
         go = st.button("⬇ Download starten", type="primary", use_container_width=True)
         start = go and source == "TikTok"
         cd_btn = go and source != "TikTok"
@@ -1256,9 +1300,10 @@ elif cd_btn:
                 st.markdown(f"**{src} · {key}**")
                 bar, status, note = st.progress(0.0), st.empty(), st.empty()
             try:
+                only = st.session_state.pop("gb_force_ids", None) if src == "gelbooru" else None
                 done, folder, state = core.download_gallerydl(
                     url, src, key, out_root, _wv, _wi, sleep, int(limit), extra,
-                    bar, status, note, gallery, target_dir=_tgt)
+                    bar, status, note, gallery, target_dir=_tgt, only_ids=only)
                 core.history_add({"source": src, "label": key, "url": url, "target": str(folder),
                                   "new": done, "skipped": state["skipped"], "ok": True,
                                   "videos": _wv, "images": _wi})

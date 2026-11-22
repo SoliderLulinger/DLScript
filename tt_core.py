@@ -988,8 +988,54 @@ def _gb_fetch(sess, file_url: str, dest: Path) -> None:
             time.sleep(2 * (attempt + 1))
 
 
+def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "") -> list[dict]:
+    """Lädt die ersten N Seiten von Gelbooru und gibt eine Liste von Post-Zusammenfassungen zurück
+    (id, thumbnail, tags, rating). Bereits gesehene Posts werden herausgefiltert."""
+    gb = _GB(url, user_id, api_key)
+    seen = set(SAVED.get("gb_seen_ids", []))
+    results = []
+    for pid in range(pages):
+        try:
+            if gb.api:
+                raw = gb.api_posts(gb.q.get("tags", ""), pid)
+                for p in raw:
+                    pid_str = str(p.get("id", ""))
+                    if pid_str in seen:
+                        continue
+                    results.append({
+                        "id": pid_str,
+                        "thumb": _gb_unescape(p.get("preview_url", "") or p.get("sample_url", "")),
+                        "tags": [_gb_unescape(t) for t in str(p.get("tags", "")).split()],
+                        "rating": p.get("rating", ""),
+                        "file_url": _gb_unescape(p.get("file_url", "")),
+                    })
+            else:
+                ids = gb.web_ids(pid)
+                for i in ids:
+                    if i in seen:
+                        continue
+                    # Für Web-Modus Thumbnail über die View-Seite holen wäre langsam;
+                    # wir nehmen die ID und laden Thumb später on-demand oder nutzen sample.
+                    results.append({"id": i, "thumb": "", "tags": [], "rating": "", "file_url": ""})
+        except Exception:
+            break
+        if not results and pid > 0:
+            break
+    return results
+
+
+def mark_gelbooru_seen(ids: list[str]) -> None:
+    """Markiert Posts als gesehen/gecheckt, damit sie nicht mehr in Preload erscheinen."""
+    seen = set(SAVED.get("gb_seen_ids", []))
+    seen.update(ids)
+    # Begrenze auf die letzten 50k, damit die Datei nicht explodiert
+    if len(seen) > 50000:
+        seen = set(list(seen)[-40000:])
+    persist(gb_seen_ids=list(seen))
+
+
 def download_gelbooru(url, key, folder, want_videos, want_images, sleep, limit, bar, status, gallery,
-                      user_id: str = "", api_key: str = "", note=None) -> tuple:
+                      user_id: str = "", api_key: str = "", note=None, only_ids: list | None = None) -> tuple:
     """Gelbooru-Download. Mit User-ID UND API-Key über die API (eine Anfrage liefert 100 Beiträge mit
     Datei-Link und Tags), sonst über die Webseiten (ohne Konto). Dateien werden parallel geladen
     (GB_WORKERS); die Pause gilt zwischen den Seiten. Immer die Originaldatei, alle Tags mit Kategorie."""
@@ -1057,6 +1103,7 @@ def download_gelbooru(url, key, folder, want_videos, want_images, sleep, limit, 
     status.info(f"{label_txt}: Suche läuft ({how}) …")
     pid, last_id, pages = 0, None, 0
     ex = ThreadPoolExecutor(max_workers=GB_WORKERS)
+    only_set = set(str(i) for i in (only_ids or []))
     try:
         while budget_left():
             # -- eine Seite Treffer holen --
@@ -1073,6 +1120,8 @@ def download_gelbooru(url, key, folder, want_videos, want_images, sleep, limit, 
                 posts = [{"id": i} for i in gb.web_ids(pid)]
             if not posts:
                 break
+            if only_set:
+                posts = [p for p in posts if str(p["id"]) in only_set]
             pages += 1
             # -- Dateien parallel laden --
             todo = []
@@ -1291,7 +1340,7 @@ def fill_categories(metas: list[dict], user_id: str = "", api_key: str = "", sta
 
 
 def download_gallerydl(url, source, key, out_root, want_videos, want_images, sleep, limit, extra_opts,
-                       bar, status, note, gallery, target_dir=None) -> tuple:
+                       bar, status, note, gallery, target_dir=None, only_ids=None) -> tuple:
     """Lädt per gallery-dl (Cyberdrop, Turbo, Bunkr, Gelbooru) in den gewählten Zielordner
     (target_dir; ohne Angabe nach <zielordner>/<quelle>/<key>/). Gelbooru läuft über download_gelbooru."""
     folder = Path(target_dir) if target_dir else resolve_path(out_root) / source / key
@@ -1300,7 +1349,8 @@ def download_gallerydl(url, source, key, out_root, want_videos, want_images, sle
 
     if source == "gelbooru":  # eigener Client: API mit Key, sonst Webseiten; parallel, mit Tags
         return download_gelbooru(url, key, folder, want_videos, want_images, sleep, limit, bar, status, gallery,
-                                 (extra_opts or {}).get("user-id", ""), (extra_opts or {}).get("api-key", ""), note)
+                                 (extra_opts or {}).get("user-id", ""), (extra_opts or {}).get("api-key", ""), note,
+                                 only_ids=only_ids)
     ensure_gallery_dl(status)
 
     cmd = [sys.executable, "-m", "gallery_dl", "-D", str(folder),
