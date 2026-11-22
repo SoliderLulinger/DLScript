@@ -48,7 +48,7 @@ def _read_version() -> str:
 
 
 VERSION = _read_version()  # steht in der Datei version.txt im Programmordner
-CORE_API = 15  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
+CORE_API = 16  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
 def _say(msg: str) -> None:
     """Konsolenausgabe, die auch bei exotischer Windows-Codepage nie abstürzt."""
     try:
@@ -647,43 +647,137 @@ def ensure_gallery_dl(status=None) -> None:
                            + (r.stderr or "")[-200:])
 
 
-# ---- Tags in den Metadaten ---------------------------------------------------------------
-def _xmp_packet(tags: list) -> bytes:
+# ---- Gelbooru: Tags, Kategorien, Metadaten ----------------------------------------------
+# Kategorien so, wie Gelbooru sie führt (Farben auf der Seite). Reihenfolge = Anzeige.
+TAG_CATS = {
+    "artist": "Künstler",
+    "character": "Charakter",
+    "copyright": "Copyright / Serie",
+    "general": "Allgemein",
+    "metadata": "Meta",
+    "deprecated": "Veraltet",
+}
+_GB_TYPE_NUM = {0: "general", 1: "artist", 3: "copyright", 4: "character", 5: "metadata", 6: "deprecated"}
+_GB_TYPE_WORD = {"general": "general", "artist": "artist", "copyright": "copyright", "character": "character",
+                 "metadata": "metadata", "meta": "metadata", "deprecated": "deprecated"}
+_XMP_MARK = "DLScript"  # nur eigene XMP-Blöcke werden später ersetzt, fremde nie
+GB_WORKERS = 4          # parallele Datei-Downloads bei Gelbooru
+import threading as _threading
+_TAGS_LOCK = _threading.Lock()  # tags.json wird aus mehreren Download-Threads geschrieben
+
+
+def _xmp_packet(tags: list, cats: dict | None = None, url: str = "") -> bytes:
     from xml.sax.saxutils import escape
     items = "".join(f"<rdf:li>{escape(t)}</rdf:li>" for t in tags)
-    return ('<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
-            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
-            '<rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:subject><rdf:Bag>'
-            f'{items}</rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>'
-            ).encode("utf-8")
+    hier = ""
+    if cats:
+        hier_items = "".join(f"<rdf:li>{escape('Gelbooru|' + TAG_CATS.get(c, c) + '|' + t)}</rdf:li>"
+                             for c in TAG_CATS for t in cats.get(c, []))
+        hier = f"<lr:hierarchicalSubject><rdf:Bag>{hier_items}</rdf:Bag></lr:hierarchicalSubject>"
+    src = f"<dc:source>{escape(url)}</dc:source>" if url else ""
+    return ('<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+            f'<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="{_XMP_MARK}">'
+            '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" '
+            'xmlns:lr="http://ns.adobe.com/lightroom/1.0/">'
+            f'<dc:subject><rdf:Bag>{items}</rdf:Bag></dc:subject>{hier}{src}'
+            '</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>').encode("utf-8")
 
 
-def _embed_tags_file(path: Path, tags: list) -> bool:
-    """Schreibt die Tags verlustfrei in die Datei (JPEG/PNG: XMP-Stichwörter; MP4/WebM/MKV/MOV: per
-    ffmpeg ohne Neu-Kodierung, falls ffmpeg installiert ist). Das Bild/Video selbst bleibt unverändert."""
+_XMP_NS = b"http://ns.adobe.com/xap/1.0/\x00"
+
+
+def _jpeg_segments(data: bytes):
+    """(start, ende, marker, inhalt) aller Segmente vor den Bilddaten."""
+    import struct
+    pos = 2
+    while pos + 4 <= len(data) and data[pos] == 0xFF:
+        marker = data[pos + 1]
+        if marker == 0xDA or marker == 0xD9:  # Bilddaten beginnen
+            break
+        if 0xD0 <= marker <= 0xD7 or marker == 0x01:
+            pos += 2
+            continue
+        ln = struct.unpack(">H", data[pos + 2:pos + 4])[0]
+        yield pos, pos + 2 + ln, marker, data[pos + 4:pos + 2 + ln]
+        pos += 2 + ln
+
+
+def _png_chunks(data: bytes):
+    import struct
+    pos = 8
+    while pos + 8 <= len(data):
+        ln = struct.unpack(">I", data[pos:pos + 4])[0]
+        typ = data[pos + 4:pos + 8]
+        yield pos, pos + 12 + ln, typ, data[pos + 8:pos + 8 + ln]
+        if typ == b"IEND":
+            break
+        pos += 12 + ln
+
+
+def _read_xmp(path: Path) -> str:
+    """XMP-Text aus JPEG/PNG (leer, wenn keiner da ist)."""
+    try:
+        ext = path.suffix.lower()
+        data = path.read_bytes()
+        if ext in (".jpg", ".jpeg") and data[:2] == b"\xff\xd8":
+            for _a, _b, m, body in _jpeg_segments(data):
+                if m == 0xE1 and body.startswith(_XMP_NS):
+                    return body[len(_XMP_NS):].decode("utf-8", "replace")
+        if ext == ".png" and data[:8] == b"\x89PNG\r\n\x1a\n":
+            for _a, _b, typ, body in _png_chunks(data):
+                if typ == b"iTXt" and body.startswith(b"XML:com.adobe.xmp\x00"):
+                    return body[len(b"XML:com.adobe.xmp\x00") + 4:].split(b"\x00", 0)[0].decode("utf-8", "replace")
+    except OSError:
+        pass
+    return ""
+
+
+def _embed_tags_file(path: Path, tags: list, cats: dict | None = None, url: str = "") -> bool:
+    """Schreibt Tags (+ Kategorien als hierarchische Stichwörter) verlustfrei in die Datei.
+    JPEG/PNG: XMP-Block (Bilddaten bleiben Byte für Byte gleich). MP4/WebM/MKV/MOV: per ffmpeg
+    ohne Neu-Kodierung, falls installiert. Ein fremder XMP-Block wird nie überschrieben."""
+    import shutil
     import struct
     import zlib
-    import shutil
     ext = path.suffix.lower()
     try:
         if ext in (".jpg", ".jpeg"):
             data = path.read_bytes()
-            if data[:2] != b"\xff\xd8" or b"http://ns.adobe.com/xap/1.0/\x00" in data[:70000]:
+            if data[:2] != b"\xff\xd8":
                 return False
-            body = b"http://ns.adobe.com/xap/1.0/\x00" + _xmp_packet(tags)
+            keep, insert_at = [], 2
+            for a, b, m, body in _jpeg_segments(data):
+                if m == 0xE1 and body.startswith(_XMP_NS):
+                    if _XMP_MARK.encode() not in body:
+                        return False  # fremdes XMP: nicht anfassen
+                    keep.append((a, b))
+                elif m in (0xE0,) and insert_at == a:  # nach JFIF einfügen
+                    insert_at = b
+            body = _XMP_NS + _xmp_packet(tags, cats, url)
             if len(body) > 65000:
-                return False
+                body = _XMP_NS + _xmp_packet(tags, None, url)
+                if len(body) > 65000:
+                    return False
             seg = b"\xff\xe1" + struct.pack(">H", len(body) + 2) + body
-            pos = 2
-            if data[2:4] == b"\xff\xe0":  # JFIF-Block zuerst lassen
-                pos = 4 + struct.unpack(">H", data[4:6])[0]
-            path.write_bytes(data[:pos] + seg + data[pos:])
+            for a, b in reversed(keep):  # alten eigenen Block entfernen
+                data = data[:a] + data[b:]
+                if a < insert_at:
+                    insert_at -= (b - a)
+            path.write_bytes(data[:insert_at] + seg + data[insert_at:])
             return True
         if ext == ".png":
             data = path.read_bytes()
-            if data[:8] != b"\x89PNG\r\n\x1a\n" or b"XML:com.adobe.xmp" in data:
+            if data[:8] != b"\x89PNG\r\n\x1a\n":
                 return False
-            chunk_data = b"XML:com.adobe.xmp\x00\x00\x00\x00\x00" + _xmp_packet(tags)
+            for a, b, typ, body in list(_png_chunks(data)):
+                if typ == b"iTXt" and body.startswith(b"XML:com.adobe.xmp\x00"):
+                    if _XMP_MARK.encode() not in body:
+                        return False
+            for a, b, typ, body in reversed(list(_png_chunks(data))):
+                if typ == b"iTXt" and body.startswith(b"XML:com.adobe.xmp\x00"):
+                    data = data[:a] + data[b:]
+            chunk_data = b"XML:com.adobe.xmp\x00\x00\x00\x00\x00" + _xmp_packet(tags, cats, url)
             chunk = (struct.pack(">I", len(chunk_data)) + b"iTXt" + chunk_data
                      + struct.pack(">I", zlib.crc32(b"iTXt" + chunk_data) & 0xFFFFFFFF))
             iend = data.rfind(b"IEND") - 4
@@ -691,10 +785,15 @@ def _embed_tags_file(path: Path, tags: list) -> bool:
             return True
         if ext in VIDEO_EXTS and shutil.which("ffmpeg"):
             tmp = path.with_name(path.stem + ".tagtmp" + path.suffix)
-            txt = ", ".join(tags)
-            r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(path), "-map", "0",
-                                "-c", "copy", "-metadata", f"keywords={txt}", "-metadata", f"comment={txt}",
-                                str(tmp)], capture_output=True, timeout=300)
+            if cats:
+                comment = "; ".join(f"{TAG_CATS.get(c, c)}: {', '.join(cats[c])}" for c in TAG_CATS if cats.get(c))
+            else:
+                comment = ", ".join(tags)
+            cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(path), "-map", "0", "-c", "copy",
+                   "-metadata", f"keywords={', '.join(tags)}", "-metadata", f"comment={comment}"]
+            if url:
+                cmd += ["-metadata", f"description={url}"]
+            r = subprocess.run(cmd + [str(tmp)], capture_output=True, timeout=600)
             if r.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 0:
                 tmp.replace(path)
                 return True
@@ -704,131 +803,508 @@ def _embed_tags_file(path: Path, tags: list) -> bool:
     return False
 
 
-def save_tags(path, tags) -> bool:
+def _tags_json_load(folder: Path) -> dict:
+    side = Path(folder) / "tags.json"
+    try:
+        return json.loads(side.read_text(encoding="utf-8")) if side.is_file() else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _norm_entry(v) -> dict:
+    """Alte Einträge (nur Liste) und neue (Objekt) einheitlich machen."""
+    if isinstance(v, list):
+        return {"tags": [str(t) for t in v]}
+    return dict(v) if isinstance(v, dict) else {}
+
+
+def save_tags(path, tags, cats: dict | None = None, info: dict | None = None) -> bool:
     """Hinterlegt alle Tags eines Mediums: in der Datei selbst (wo verlustfrei möglich) und in
-    `tags.json` im selben Ordner (Dateiname -> Tags; deckt z. B. WebP/GIF und Videos ohne ffmpeg ab)."""
+    `tags.json` im selben Ordner (Dateiname -> Tags, Kategorien, Gelbooru-Angaben)."""
     path = Path(path)
     tags = [t for t in dict.fromkeys(str(t).strip() for t in (tags or [])) if t]
     if not tags or not path.is_file():
         return False
-    embedded = _embed_tags_file(path, tags)
-    side = path.parent / "tags.json"
-    try:
-        data = json.loads(side.read_text(encoding="utf-8")) if side.is_file() else {}
-    except (OSError, ValueError):
-        data = {}
-    data[path.name] = tags
-    side.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    cats = {c: [t for t in dict.fromkeys(v) if t] for c, v in (cats or {}).items() if v}
+    info = {k: v for k, v in (info or {}).items() if v not in (None, "")}
+    embedded = _embed_tags_file(path, tags, cats or None, info.get("url", ""))
+    with _TAGS_LOCK:
+        data = _tags_json_load(path.parent)
+        entry = _norm_entry(data.get(path.name))
+        entry.update(info)
+        entry["tags"] = tags
+        if cats:
+            entry["kategorien"] = cats
+        data[path.name] = entry
+        side = path.parent / "tags.json"
+        tmp = side.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(side)
     return embedded
 
 
-def _gelbooru_nokey(url, key, folder, want_videos, want_images, sleep, limit, bar, status, gallery) -> tuple:
-    """Gelbooru OHNE Konto/API-Key: liest die normalen Webseiten (Trefferliste -> Beitragsseite ->
-    Originaldatei). Die offizielle API verlangt seit einiger Zeit einen Key, die Webseiten nicht."""
+def _gb_unescape(s: str) -> str:
     import html as _html
-    from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
+    return _html.unescape(_html.unescape(s or ""))
 
-    sess = requests.Session()
-    u = urlparse(url)
-    sess.headers.update({"User-Agent": UA, "Referer": f"{u.scheme}://{u.netloc}/"})
-    q = dict(parse_qsl(u.query))
-    q.update({"page": "post", "s": "list"})
-    q.pop("pid", None)
-    ok_ext = (VIDEO_EXTS if want_videos else set()) | (IMAGE_EXTS if want_images else set())
-    label_txt = f"gelbooru/{key}"
-    state = {"done": 0, "skipped": 0, "excluded": 0, "lowres": []}
-    # Ausgeschlossene Tags ("-black_hair"): Gelbooru filtert serverseitig; hier zusätzlich auf der
-    # Beitragsseite geprüft, falls die Suche sie nicht (vollständig) berücksichtigt.
-    excl = {t[1:].lower() for t in q.get("tags", "").split() if t.startswith("-") and len(t) > 1
-            and ":" not in t}
-    seen: set = set()
-    pid = 0
-    lim = int(limit) if limit and int(limit) > 0 else 0
-    while not (lim and state["done"] + state["skipped"] >= lim):
-        page_url = urlunparse(u._replace(path="/index.php", query=urlencode({**q, "pid": pid})))
-        r = sess.get(page_url, timeout=30)
+
+def _existing_ids(folder: Path) -> set:
+    """Gelbooru-IDs, die im Ordner schon liegen (auch Dateien von älteren Versionen/gallery-dl)."""
+    ids = set()
+    for p in folder.iterdir() if folder.is_dir() else []:
+        if p.suffix.lower() in VIDEO_EXTS | IMAGE_EXTS:
+            m = re.search(r"_(\d+)(?:_[0-9a-f]{32})?$", p.stem)
+            if m:
+                ids.add(m.group(1))
+    return ids
+
+
+def _id_from_name(name: str) -> str:
+    m = re.search(r"_(\d+)(?:_[0-9a-f]{32})?$", Path(name).stem)
+    return m.group(1) if m else ""
+
+
+class _GB:
+    """Kleiner Gelbooru-Client: API (mit User-ID + API-Key) oder normale Webseiten (ohne)."""
+
+    def __init__(self, url: str, user_id: str = "", api_key: str = ""):
+        from urllib.parse import urlparse, parse_qsl
+        self.u = urlparse(url)
+        self.root = f"{self.u.scheme}://{self.u.netloc}"
+        self.q = dict(parse_qsl(self.u.query))
+        self.user_id, self.api_key = (user_id or "").strip(), (api_key or "").strip()
+        self.api = bool(self.user_id and self.api_key)
+        self.s = requests.Session()
+        self.s.headers.update({"User-Agent": UA, "Referer": self.root + "/"})
+        self.type_cache: dict = {}
+
+    def get(self, params: dict, timeout=30):
+        for attempt in range(4):
+            try:
+                r = self.s.get(self.root + "/index.php", params=params, timeout=timeout)
+            except requests.RequestException:
+                if attempt == 3:
+                    raise
+                time.sleep(2 * (attempt + 1))
+                continue
+            if r.status_code in (429, 500, 502, 503, 504) and attempt < 3:
+                time.sleep(3 * (attempt + 1))
+                continue
+            return r
+        return r
+
+    # -- API ----------------------------------------------------------------
+    def api_get(self, params: dict):
+        r = self.get({"page": "dapi", "q": "index", "json": "1", **params,
+                      "api_key": self.api_key, "user_id": self.user_id})
+        if r.status_code == 401:
+            raise RuntimeError("Gelbooru hat User-ID / API-Key abgelehnt (401). Beides prüfen oder "
+                               "leer lassen, dann lädt das Tool ohne Konto.")
+        r.raise_for_status()
+        try:
+            return r.json()
+        except ValueError:
+            raise RuntimeError("Gelbooru-API lieferte keine gültige Antwort: " + r.text[:120]) from None
+
+    def api_posts(self, tags: str, pid: int) -> list:
+        data = self.api_get({"s": "post", "tags": tags, "limit": "100", "pid": str(pid)})
+        posts = data.get("post", []) if isinstance(data, dict) else []
+        return posts if isinstance(posts, list) else [posts]
+
+    def tag_types(self, names: list) -> dict:
+        """Tag -> Kategorie, gebündelt (50 Tags pro Abfrage), nur mit API-Zugang."""
+        todo = [n for n in dict.fromkeys(names) if n not in self.type_cache]
+        for i in range(0, len(todo), 50):
+            part = todo[i:i + 50]
+            try:
+                data = self.api_get({"s": "tag", "names": " ".join(part), "limit": "100"})
+            except Exception:  # noqa: BLE001
+                break
+            got = data.get("tag", []) if isinstance(data, dict) else []
+            for t in got if isinstance(got, list) else [got]:
+                nm = _gb_unescape(str(t.get("name", "")))
+                try:
+                    self.type_cache[nm] = _GB_TYPE_NUM.get(int(t.get("type", 0)), "general")
+                except (TypeError, ValueError):
+                    self.type_cache[nm] = "general"
+            for n in part:
+                self.type_cache.setdefault(n, "general")
+        return {n: self.type_cache.get(n, "general") for n in names}
+
+    # -- Webseiten ----------------------------------------------------------
+    def web_ids(self, pid: int) -> list:
+        r = self.get({**self.q, "page": "post", "s": "list", "pid": str(pid)})
         if r.status_code != 200:
             raise RuntimeError(f"Gelbooru antwortet mit Status {r.status_code} (ohne Konto).")
-        ids = [i for i in re.findall(r'[?&;]id=(\d+)', " ".join(re.findall(
-            r'href=["\']([^"\']*page=post[^"\']*s=view[^"\']*)["\']', r.text))) if i not in seen]
-        ids = list(dict.fromkeys(ids))
-        if not ids:
-            break
-        for pid_ in ids:
-            seen.add(pid_)
-            if lim and state["done"] + state["skipped"] >= lim:
-                break
-            vr = sess.get(f"{u.scheme}://{u.netloc}/index.php?page=post&s=view&id={pid_}", timeout=30)
-            from urllib.parse import unquote_plus
-            tag_list = [unquote_plus(_html.unescape(t)).strip().replace(" ", "_") for t in re.findall(
-                r'<li class="tag-type-[^"]*"[^>]*>.*?[?&;]tags=([^"&\s]+)', vr.text, re.S)]
-            page_tags = {t.lower() for t in tag_list}
-            if excl & page_tags:
-                state["excluded"] += 1
-                continue
-            # Nur die ORIGINALdatei (volle Auflösung); Vorschau-/Sample-Bilder werden nie genommen.
-            m = (re.search(r'href=["\'](https?://[^"\']+)["\'][^>]*>\s*Original image', vr.text, re.I)
-                 or re.search(r'<source[^>]+src=["\'](https?://[^"\']+)["\']', vr.text, re.I)
-                 or re.search(r'property=["\']og:video["\'][^>]*content=["\'](https?://[^"\']+)', vr.text, re.I))
-            if not m:
-                continue
-            file_url = _html.unescape(m.group(1))
-            if "/samples/" in file_url or "/thumbnails/" in file_url or "sample_" in file_url:
-                continue
-            ext = Path(urlparse(file_url).path).suffix.lower()
-            if ext not in ok_ext:
-                continue
-            size_m = re.search(r'Size:\s*(\d+)\s*x\s*(\d+)', vr.text)
-            dest = folder / f"{key}_{pid_}{ext}"
-            if dest.exists():
-                state["skipped"] += 1
-                status.info(f"{label_txt}: {state['done']} geladen, {state['skipped']} schon vorhanden …")
+        links = re.findall(r'href=["\']([^"\']*page=post[^"\']*s=view[^"\']*)["\']', r.text)
+        return list(dict.fromkeys(re.findall(r'[?&;]id=(\d+)', " ".join(links))))
+
+    def web_post(self, post_id: str) -> dict | None:
+        """Beitragsseite lesen: Originaldatei, alle Tags mit Kategorie, Größe, Rating, Quelle."""
+        from urllib.parse import unquote_plus
+        r = self.get({"page": "post", "s": "view", "id": post_id})
+        if r.status_code != 200:
+            return None
+        t = r.text
+        cats: dict = {}
+        for typ, tag in re.findall(r'<li class="tag-type-([a-z]+)[^"]*"[^>]*>.*?[?&;]tags=([^"&\s]+)', t, re.S):
+            name = unquote_plus(_gb_unescape(tag)).strip().replace(" ", "_")
+            cats.setdefault(_GB_TYPE_WORD.get(typ, "general"), []).append(name)
+        m = (re.search(r'href=["\'](https?://[^"\']+)["\'][^>]*>\s*Original image', t, re.I)
+             or re.search(r'<source[^>]+src=["\'](https?://[^"\']+)["\']', t, re.I)
+             or re.search(r'property=["\']og:video["\'][^>]*content=["\'](https?://[^"\']+)', t, re.I))
+        size = re.search(r'Size:\s*(\d+)\s*x\s*(\d+)', t)
+        rating = re.search(r'Rating:\s*([A-Za-z]+)', t)
+        source = re.search(r'Source:\s*<a[^>]+href=["\']([^"\']+)["\']', t)
+        return {
+            "id": post_id,
+            "file_url": _gb_unescape(m.group(1)) if m else "",
+            "cats": cats,
+            "tags": [x for c in cats.values() for x in c],
+            "width": int(size.group(1)) if size else 0,
+            "height": int(size.group(2)) if size else 0,
+            "rating": rating.group(1).lower() if rating else "",
+            "source": _gb_unescape(source.group(1)) if source else "",
+        }
+
+
+def _gb_fetch(sess, file_url: str, dest: Path) -> None:
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    for attempt in range(3):
+        try:
+            with sess.get(file_url, stream=True, timeout=(15, 120)) as fr:
+                fr.raise_for_status()
+                with open(tmp, "wb") as fh:
+                    for chunk in fr.iter_content(1 << 18):
+                        fh.write(chunk)
+            tmp.replace(dest)
+            return
+        except requests.RequestException:
+            tmp.unlink(missing_ok=True)
+            if attempt == 2:
+                raise
+            time.sleep(2 * (attempt + 1))
+
+
+def download_gelbooru(url, key, folder, want_videos, want_images, sleep, limit, bar, status, gallery,
+                      user_id: str = "", api_key: str = "", note=None) -> tuple:
+    """Gelbooru-Download. Mit User-ID UND API-Key über die API (eine Anfrage liefert 100 Beiträge mit
+    Datei-Link und Tags), sonst über die Webseiten (ohne Konto). Dateien werden parallel geladen
+    (GB_WORKERS); die Pause gilt zwischen den Seiten. Immer die Originaldatei, alle Tags mit Kategorie."""
+    from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, wait as _wait
+    from urllib.parse import urlparse
+
+    gb = _GB(url, user_id, api_key)
+    if (user_id or "").strip() != "" and (api_key or "").strip() == "" or \
+            (api_key or "").strip() != "" and (user_id or "").strip() == "":
+        if note is not None:
+            note.warning("Für die API müssen User-ID **und** API-Key ausgefüllt sein. "
+                         "Es wird ohne Konto über die Webseiten geladen (langsamer).")
+    folder = Path(folder)
+    ok_ext = (VIDEO_EXTS if want_videos else set()) | (IMAGE_EXTS if want_images else set())
+    tags_q = gb.q.get("tags", "")
+    excl = {t[1:].lower() for t in tags_q.split() if t.startswith("-") and len(t) > 1 and ":" not in t}
+    have = _existing_ids(folder)
+    lim = int(limit) if limit and int(limit) > 0 else 0
+    label_txt = f"gelbooru/{key}"
+    how = "API" if gb.api else "ohne Konto"
+    state = {"done": 0, "skipped": 0, "excluded": 0, "lowres": [], "nofile": 0, "errors": 0}
+
+    def budget_left() -> bool:
+        return not lim or state["done"] + state["skipped"] < lim
+
+    def work(post: dict):
+        """Läuft im Hintergrund-Thread: (Webseite lesen,) Datei laden, Tags einbetten."""
+        if not gb.api:
+            post = gb.web_post(post["id"]) or {"id": post["id"], "file_url": "", "tags": [], "cats": {}}
+        file_url = post.get("file_url", "")
+        if not file_url or "/samples/" in file_url or "/thumbnails/" in file_url or "sample_" in file_url:
+            return "nofile", post, None
+        ext = Path(urlparse(file_url).path).suffix.lower()
+        if ext not in ok_ext:
+            return "ext", post, None
+        if excl & {t.lower() for t in post["tags"]}:
+            return "excluded", post, None
+        dest = folder / f"{key}_{post['id']}{ext}"
+        if dest.exists():
+            return "skipped", post, dest
+        _gb_fetch(gb.s, file_url, dest)
+        low = False
+        if ext in IMAGE_EXTS and post.get("width") and post.get("height"):
+            try:
+                from PIL import Image
+                with Image.open(dest) as im:
+                    low = im.size != (int(post["width"]), int(post["height"]))
+            except Exception:  # noqa: BLE001
+                pass
+        save_tags(dest, post["tags"], post.get("cats"), {
+            "quelle": "gelbooru", "id": str(post["id"]), "url": f"{gb.root}/index.php?page=post&s=view&id={post['id']}",
+            "rating": post.get("rating", ""), "source": post.get("source", ""), "score": post.get("score"),
+            "breite": post.get("width") or None, "hoehe": post.get("height") or None,
+            "erstellt": post.get("created_at", ""), "md5": post.get("md5", ""), "datei_url": file_url,
+        })
+        return ("lowres" if low else "done"), post, dest
+
+    def api_post(p: dict) -> dict:
+        tags = [_gb_unescape(t) for t in str(p.get("tags", "")).split()]
+        return {"id": str(p.get("id")), "file_url": _gb_unescape(p.get("file_url", "")), "tags": tags,
+                "cats": {}, "width": p.get("width"), "height": p.get("height"), "rating": p.get("rating", ""),
+                "source": _gb_unescape(p.get("source", "")), "score": p.get("score"),
+                "created_at": p.get("created_at", ""), "md5": p.get("md5", "")}
+
+    status.info(f"{label_txt}: Suche läuft ({how}) …")
+    pid, last_id, pages = 0, None, 0
+    ex = ThreadPoolExecutor(max_workers=GB_WORKERS)
+    try:
+        while budget_left():
+            # -- eine Seite Treffer holen --
+            if gb.api:
+                q_tags = tags_q if last_id is None else f"{tags_q} id:<{last_id}"
+                raw = gb.api_posts(q_tags, 0 if last_id is not None else pid)
+                posts = [api_post(p) for p in raw]
+                if posts:
+                    typ = gb.tag_types([t for p in posts for t in p["tags"]])
+                    for p in posts:
+                        for t in p["tags"]:
+                            p["cats"].setdefault(typ.get(t, "general"), []).append(t)
             else:
-                tmp = dest.with_suffix(dest.suffix + ".part")
-                with sess.get(file_url, stream=True, timeout=60) as fr:
-                    fr.raise_for_status()
-                    with open(tmp, "wb") as fh:
-                        for chunk in fr.iter_content(1 << 16):
-                            fh.write(chunk)
-                tmp.replace(dest)
-                if size_m and ext in IMAGE_EXTS:
+                posts = [{"id": i} for i in gb.web_ids(pid)]
+            if not posts:
+                break
+            pages += 1
+            # -- Dateien parallel laden --
+            todo = []
+            for p in posts:
+                if str(p["id"]) in have:  # liegt schon im Ordner -> nicht einmal die Seite abrufen
+                    state["skipped"] += 1
+                    continue
+                todo.append(p)
+            running: set = set()
+            it = iter(todo)
+            while True:
+                while budget_left() and len(running) < GB_WORKERS and (
+                        lim == 0 or state["done"] + state["skipped"] + len(running) < lim):
+                    nxt = next(it, None)
+                    if nxt is None:
+                        break
+                    running.add(ex.submit(work, nxt))
+                if not running:
+                    break
+                finished, running = _wait(running, return_when=FIRST_COMPLETED)
+                for f in finished:
                     try:
-                        from PIL import Image
-                        with Image.open(dest) as im:
-                            if im.size != (int(size_m.group(1)), int(size_m.group(2))):
-                                state["lowres"].append(dest.name)
+                        kind, post, dest = f.result()
                     except Exception:  # noqa: BLE001
-                        pass
-                save_tags(dest, tag_list)
-                state["done"] += 1
-                set_progress(bar, (state["done"] / lim) if lim else 0.0, f"{state['done']} Dateien geladen")
-                status.info(f"{label_txt}: {state['done']} Dateien geladen … (ohne API-Key)")
-                gallery.add(str(dest))
-            if sleep:
+                        state["errors"] += 1
+                        continue
+                    if kind in ("done", "lowres"):
+                        state["done"] += 1
+                        if kind == "lowres":
+                            state["lowres"].append(dest.name)
+                        have.add(str(post["id"]))
+                        gallery.add(str(dest))
+                        set_progress(bar, (state["done"] / lim) if lim else 0.0, f"{state['done']} Dateien geladen")
+                    elif kind == "skipped":
+                        state["skipped"] += 1
+                    elif kind == "excluded":
+                        state["excluded"] += 1
+                    elif kind == "nofile":
+                        state["nofile"] += 1
+                status.info(f"{label_txt}: {state['done']} geladen, {state['skipped']} schon vorhanden "
+                            f"({how}, Seite {pages}) …")
+            if gb.api:
+                if len(posts) < 100:
+                    break
+                pid += 1
+                if pid >= 200 or last_id is not None:  # Gelbooru blättert nur 200 Seiten weit
+                    last_id = min(int(p["id"]) for p in posts)
+            else:
+                if len(posts) < 42:
+                    break
+                pid += 42
+            if sleep and budget_left():
                 time.sleep(int(sleep))
-        pid += 42
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+    if state["done"] == 0 and state["skipped"] == 0 and state["errors"] and pages:
+        raise RuntimeError(f"Gelbooru: {state['errors']} Dateien konnten nicht geladen werden (Netzwerk?).")
     return state["done"], folder, state
+
+
+# ---- Metadaten auslesen -----------------------------------------------------------------
+def _ffprobe(path: Path) -> dict:
+    import shutil
+    if not shutil.which("ffprobe"):
+        return {}
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams",
+                            str(path)], capture_output=True, text=True, timeout=60)
+        return json.loads(r.stdout or "{}")
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def read_meta(path, sidecar: dict | None = None) -> dict:
+    """Alle Metadaten einer Datei: Dateiangaben, Auflösung/Dauer, Tags mit Kategorien (aus tags.json,
+    eingebettetem XMP bzw. Video-Metadaten), Gelbooru-Angaben (ID, Link, Rating, Quelle …)."""
+    import html as _html
+    path = Path(path)
+    st_ = path.stat()
+    kind = "video" if path.suffix.lower() in VIDEO_EXTS else "bild"
+    out = {"datei": str(path), "name": path.name, "typ": kind, "format": path.suffix.lower().lstrip("."),
+           "groesse_mb": round(st_.st_size / 1048576, 2),
+           "geaendert": datetime.fromtimestamp(st_.st_mtime).strftime("%Y-%m-%d %H:%M"),
+           "breite": None, "hoehe": None, "dauer_s": None, "tags": [], "kategorien": {}, "eingebettet": False}
+    if sidecar is None:
+        sidecar = _tags_json_load(path.parent)
+    entry = _norm_entry(sidecar.get(path.name))
+    if kind == "bild":
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                out["breite"], out["hoehe"] = im.size
+        except Exception:  # noqa: BLE001
+            pass
+        xmp = _read_xmp(path)
+        if xmp:
+            out["eingebettet"] = True
+            sub = re.search(r"<dc:subject>(.*?)</dc:subject>", xmp, re.S)
+            x_tags = [_html.unescape(t) for t in re.findall(r"<rdf:li>(.*?)</rdf:li>", sub.group(1))] if sub else []
+            hier = re.search(r"<lr:hierarchicalSubject>(.*?)</lr:hierarchicalSubject>", xmp, re.S)
+            x_cats: dict = {}
+            if hier:
+                back = {v: k for k, v in TAG_CATS.items()}
+                for li in re.findall(r"<rdf:li>(.*?)</rdf:li>", hier.group(1)):
+                    parts = _html.unescape(li).split("|")
+                    if len(parts) >= 3:
+                        x_cats.setdefault(back.get(parts[1], parts[1]), []).append("|".join(parts[2:]))
+            src = re.search(r"<dc:source>(.*?)</dc:source>", xmp, re.S)
+            if x_tags and not entry.get("tags"):
+                entry["tags"] = x_tags
+            if x_cats and not entry.get("kategorien"):
+                entry["kategorien"] = x_cats
+            if src and not entry.get("url"):
+                entry["url"] = _html.unescape(src.group(1))
+    else:
+        pr = _ffprobe(path)
+        for s in pr.get("streams", []):
+            if s.get("codec_type") == "video" and not out["breite"]:
+                out["breite"], out["hoehe"] = s.get("width"), s.get("height")
+                out["codec"] = s.get("codec_name")
+        fmt = pr.get("format", {})
+        try:
+            out["dauer_s"] = round(float(fmt.get("duration")), 1)
+        except (TypeError, ValueError):
+            pass
+        vt = {k.lower(): v for k, v in (fmt.get("tags") or {}).items()}
+        if vt.get("keywords"):
+            out["eingebettet"] = True
+            if not entry.get("tags"):
+                entry["tags"] = [t.strip() for t in vt["keywords"].split(",") if t.strip()]
+        if vt.get("description", "").startswith("http") and not entry.get("url"):
+            entry["url"] = vt["description"]
+    out["tags"] = list(entry.get("tags") or [])
+    out["kategorien"] = dict(entry.get("kategorien") or {})
+    for k in ("quelle", "id", "url", "rating", "source", "score", "erstellt", "md5"):
+        if entry.get(k) not in (None, ""):
+            out[k] = entry[k]
+    if not out.get("id"):
+        out["id"] = _id_from_name(path.name) if "gelbooru" in str(path).lower() or out["tags"] else ""
+    return out
+
+
+def collect_meta(paths) -> list[dict]:
+    """read_meta für viele Dateien (tags.json je Ordner nur einmal lesen)."""
+    cache: dict = {}
+    res = []
+    for p in paths:
+        p = Path(p)
+        if p.parent not in cache:
+            cache[p.parent] = _tags_json_load(p.parent)
+        try:
+            res.append(read_meta(p, cache[p.parent]))
+        except OSError:
+            continue
+    return res
+
+
+def meta_overview(metas: list[dict]) -> dict:
+    """Kategorie -> [(tag, anzahl), …] absteigend; Tags ohne bekannte Kategorie unter 'ohne'."""
+    from collections import Counter
+    counts: dict = {c: Counter() for c in TAG_CATS}
+    counts["ohne"] = Counter()
+    for m in metas:
+        known = set()
+        for c, tl in m.get("kategorien", {}).items():
+            for t in tl:
+                counts.setdefault(c, Counter())[t] += 1
+                known.add(t)
+        for t in m.get("tags", []):
+            if t not in known:
+                counts["ohne"][t] += 1
+    return {c: cnt.most_common() for c, cnt in counts.items() if cnt}
+
+
+def meta_match(m: dict, want: dict, mode_all: bool = True) -> bool:
+    """want: Kategorie -> Liste Tags. mode_all: alle gewählten Tags müssen vorkommen, sonst einer."""
+    have = {t.lower() for t in m.get("tags", [])}
+    for tl in m.get("kategorien", {}).values():
+        have |= {t.lower() for t in tl}
+    picks = [t.lower() for tl in want.values() for t in tl]
+    if not picks:
+        return True
+    return all(t in have for t in picks) if mode_all else any(t in have for t in picks)
+
+
+def fill_categories(metas: list[dict], user_id: str = "", api_key: str = "", status=None) -> int:
+    """Ergänzt fehlende Kategorien (und Gelbooru-Angaben) für schon vorhandene Dateien.
+    Mit API-Zugang gebündelt über die Tag-API, sonst über die Beitragsseite (ID aus dem Dateinamen).
+    Rückgabe: Anzahl aktualisierter Dateien."""
+    todo = [m for m in metas if not m.get("kategorien") and (m.get("tags") or m.get("id"))]
+    if not todo:
+        return 0
+    gb = _GB("https://gelbooru.com/index.php?page=post&s=list", user_id, api_key)
+    n = 0
+    if gb.api:
+        typ = gb.tag_types([t for m in todo for t in m.get("tags", [])])
+    for i, m in enumerate(todo, 1):
+        if status is not None:
+            status.info(f"Kategorien ergänzen: {i}/{len(todo)} …")
+        tags, cats, info = list(m.get("tags", [])), {}, {}
+        if gb.api and tags:
+            for t in tags:
+                cats.setdefault(typ.get(t, "general"), []).append(t)
+        elif m.get("id"):
+            post = gb.web_post(str(m["id"]))
+            if not post or not post["tags"]:
+                continue
+            tags, cats = post["tags"], post["cats"]
+            info = {"quelle": "gelbooru", "id": str(m["id"]), "rating": post.get("rating", ""),
+                    "source": post.get("source", ""), "url": f"{gb.root}/index.php?page=post&s=view&id={m['id']}"}
+            time.sleep(0.5)
+        if cats and tags:
+            save_tags(m["datei"], tags, cats, info)
+            n += 1
+    return n
 
 
 def download_gallerydl(url, source, key, out_root, want_videos, want_images, sleep, limit, extra_opts,
                        bar, status, note, gallery, target_dir=None) -> tuple:
     """Lädt per gallery-dl (Cyberdrop, Turbo, Bunkr, Gelbooru) in den gewählten Zielordner
-    (target_dir; ohne Angabe nach <zielordner>/<quelle>/<key>/)."""
-    ensure_gallery_dl(status)
+    (target_dir; ohne Angabe nach <zielordner>/<quelle>/<key>/). Gelbooru läuft über download_gelbooru."""
     folder = Path(target_dir) if target_dir else resolve_path(out_root) / source / key
     folder.mkdir(parents=True, exist_ok=True)
     label_txt = f"{source}/{key}"
 
-    if source == "gelbooru" and not ((extra_opts or {}).get("api-key") and (extra_opts or {}).get("user-id")):
-        # Kein Konto / kein API-Key nötig: Webseiten-Weg statt API
-        return _gelbooru_nokey(url, key, folder, want_videos, want_images, sleep, limit, bar, status, gallery)
+    if source == "gelbooru":  # eigener Client: API mit Key, sonst Webseiten; parallel, mit Tags
+        return download_gelbooru(url, key, folder, want_videos, want_images, sleep, limit, bar, status, gallery,
+                                 (extra_opts or {}).get("user-id", ""), (extra_opts or {}).get("api-key", ""), note)
+    ensure_gallery_dl(status)
 
     cmd = [sys.executable, "-m", "gallery_dl", "-D", str(folder),
            "--download-archive", str(folder / ".gdl_archive.sqlite"),
            "--sleep", str(max(0, int(sleep)))]
     cmd += ["--filter", ext_filter(want_videos, want_images)]
-    if source == "gelbooru":
-        cmd += ["--write-metadata"]  # liefert die Tags; die .json wird nach dem Einlesen gelöscht
     if limit and int(limit) > 0:
         cmd += ["--range", f"1-{int(limit)}"]
     for k_, v_ in (extra_opts or {}).items():
@@ -855,24 +1331,11 @@ def download_gallerydl(url, source, key, out_root, want_videos, want_images, sle
             if not p.is_file():
                 tail = (tail + [line])[-6:]  # Meldungen von gallery-dl
                 continue
-            gb_tags = None
-            if source == "gelbooru":
-                mj = p.with_name(p.name + ".json")
-                try:
-                    if mj.is_file():
-                        meta = json.loads(mj.read_text(encoding="utf-8"))
-                        raw_t = meta.get("tags", "")
-                        gb_tags = raw_t.split() if isinstance(raw_t, str) else list(raw_t or [])
-                        mj.unlink()
-                except (OSError, ValueError):
-                    pass
             if not p.name.startswith(key + "_"):  # Dateiname enthält die Album-ID
                 new = p.with_name(f"{key}_{p.name}")
                 if not new.exists():
                     p.rename(new)
                     p = new
-            if gb_tags:
-                save_tags(p, gb_tags)
             state["done"] += 1
             set_progress(bar, (state["done"] / int(limit)) if limit and int(limit) > 0 else 0.0,
                          f"{state['done']} Dateien geladen")

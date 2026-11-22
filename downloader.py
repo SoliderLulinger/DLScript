@@ -82,7 +82,7 @@ st.set_page_config(page_title=f"TikTok Downloader v{core.VERSION}", layout="wide
 # Nach einem Update im laufenden Betrieb lädt Streamlit nur diese Datei neu, nicht tt_core.py.
 # Dann passen Versionen nicht zusammen -> klare Anweisung statt Fehlermeldung.
 _disk_version = core._read_version() if hasattr(core, "_read_version") else core.VERSION
-if getattr(core, "CORE_API", 0) < 15:
+if getattr(core, "CORE_API", 0) < 16:
     st.error("⚠️ Die Datei **tt_core.py** ist älter als **downloader.py** – das Update wurde nicht vollständig "
              f"eingespielt. Geladen wurde: `{getattr(core, '__file__', '?')}`. Bitte das Programm schließen und "
              "`tt_core.py` aus dem aktuellen Update bzw. Komplettpaket in genau diesen Ordner kopieren "
@@ -424,6 +424,37 @@ def load_media(folders, only_marked: bool):
     refresh_media()
 
 
+def meta_read_cb(folders: list):
+    """7 · Metadaten: alle Dateien der angehakten Ordner (sonst das geladene Material) auslesen."""
+    if folders:
+        files = [str(p) for p in core.collect_media([Path(f) for f in folders], st.session_state.incl_sub, False)]
+    else:
+        files = list(st.session_state.media_list)
+    if not files:
+        st.session_state.meta_msg = ("warn", "Bitte unter '3 · Medien laden' Ordner anhaken oder Material laden.")
+        return
+    st.session_state.meta_list = core.collect_meta(files)
+    st.session_state.meta_msg = ("ok", f"{len(files)} Dateien ausgelesen.")
+
+
+def meta_fill_cb():
+    """Fehlende Kategorien für ältere Dateien ergänzen (API mit Key, sonst Beitragsseite)."""
+    metas = st.session_state.get("meta_list", [])
+    try:
+        n = core.fill_categories(metas, SAVED.get("gb_user", ""), SAVED.get("gb_key", ""))
+    except Exception as e:  # noqa: BLE001
+        st.session_state.meta_msg = ("error", f"Kategorien konnten nicht ergänzt werden: {e}")
+        return
+    st.session_state.meta_list = core.collect_meta([m["datei"] for m in metas])
+    st.session_state.meta_msg = ("ok", f"Kategorien für {n} Dateien ergänzt.")
+
+
+def meta_show_cb(paths: list):
+    st.session_state.media_list = list(paths)
+    st.session_state.media_src = []
+    st.session_state.view = "media"
+
+
 def load_cb(folders: list, only_marked: bool):
     """Klick auf 'Medien laden': läuft VOR dem Neuaufbau der Seite, damit Person-Auswahl, Galerie
     und Knöpfe sofort das neue Material kennen."""
@@ -665,7 +696,9 @@ with col_left:
                            help="Legt einen neuen Ordner unter dem angehakten Ordner an und wählt ihn aus.")
                 if st.session_state.get("dl_new_err"):
                     st.warning(st.session_state.pop("dl_new_err"))
-        sleep = st.slider("Pause zwischen Downloads (Sek.)", 0, 10, int(SAVED.get("sleep", 2)))
+        sleep = st.slider("Pause zwischen Downloads (Sek.)", 0, 10, int(SAVED.get("sleep", 2)),
+                          help="TikTok, Cyberdrop/Turbo/Bunkr: Pause nach jeder Datei. Gelbooru: Pause nur "
+                               "zwischen den Trefferseiten, die Dateien selbst laden parallel.")
         persist(sleep=sleep)
         go = st.button("⬇ Download starten", type="primary", use_container_width=True)
         start = go and source == "TikTok"
@@ -1040,6 +1073,85 @@ with col_left:
                 st.caption("Analysiert: " + _how)
             st.markdown("**In dieser Reihenfolge in DaSiWa laden:**")
             st.markdown("\n".join(f"- `{_l}` {Path(_p).name}" for _l, _p in _res["refs"]))
+
+    # ---- 7 Metadaten -------------------------------------------------------
+    with st.expander("7 · Metadaten (Tags auslesen & kategorisieren)", expanded=False):
+        st.caption("Liest alle Metadaten der unter '3 · Medien laden' angehakten Ordner (Unterordner je nach "
+                   "Schalter dort); ist nichts angehakt, das geladene Material. Quellen: `tags.json`, in die "
+                   "Datei eingebettete Stichwörter (XMP / Video-Metadaten), Auflösung, Dauer, Größe.")
+        _m1, _m2 = st.columns(2)
+        _m1.button("🔍 Metadaten auslesen", type="primary", use_container_width=True, key="meta_read",
+                   on_click=meta_read_cb, args=([str(f) for f in selected_folders],))
+        _metas = st.session_state.get("meta_list", [])
+        _m2.button("🏷 Fehlende Kategorien ergänzen", use_container_width=True, key="meta_fill",
+                   on_click=meta_fill_cb, disabled=not _metas,
+                   help="Für Dateien mit Tags, aber ohne Kategorie (z. B. aus älteren Versionen). Mit "
+                   "Gelbooru-User-ID und API-Key gebündelt über die API, sonst über die Beitragsseite "
+                   "(ID aus dem Dateinamen). Schreibt tags.json und die Stichwörter in der Datei neu.")
+        _mm = st.session_state.pop("meta_msg", None)
+        if _mm:
+            {"ok": st.success, "warn": st.warning, "error": st.error}[_mm[0]](_mm[1])
+        if _metas:
+            _with_tags = sum(1 for m in _metas if m["tags"])
+            _with_cat = sum(1 for m in _metas if m["kategorien"])
+            _emb = sum(1 for m in _metas if m["eingebettet"])
+            st.caption(f"{len(_metas)} Dateien · {_with_tags} mit Tags · {_with_cat} mit Kategorien · "
+                       f"{_emb} mit eingebetteten Stichwörtern")
+            _ov = core.meta_overview(_metas)
+            _cat_names = {**core.TAG_CATS, "ohne": "Ohne Kategorie"}
+            _cats = [c for c in list(core.TAG_CATS) + ["ohne"] if c in _ov]
+            if _cats:
+                st.markdown("**Tags nach Kategorie** (Anzahl Dateien)")
+                for _tab, _c in zip(st.tabs([f"{_cat_names[c]} ({len(_ov[c])})" for c in _cats]), _cats):
+                    with _tab:
+                        st.dataframe([{"Tag": t, "Dateien": n} for t, n in _ov[_c]], hide_index=True,
+                                     use_container_width=True, height=min(260, 40 + 35 * len(_ov[_c])))
+                st.markdown("**Filtern**")
+                _want = {}
+                for _c in _cats:
+                    _cnt = dict(_ov[_c])
+                    _want[_c] = st.multiselect(_cat_names[_c], list(_cnt), key=f"meta_f_{_c}",
+                                               format_func=lambda t, _cnt=_cnt: f"{t} ({_cnt[t]})",
+                                               placeholder="Tag wählen …")
+                _mode = st.radio("Verknüpfung", ["alle gewählten Tags", "mindestens einer"], horizontal=True,
+                                 key="meta_mode")
+                _hits = [m for m in _metas if core.meta_match(m, _want, _mode == "alle gewählten Tags")]
+            else:
+                st.info("Keine Tags gefunden. Tags gibt es für Gelbooru-Downloads ab Version 1.3.3.")
+                _hits = list(_metas)
+            st.button(f"🖼 {len(_hits)} Treffer in der Galerie zeigen", use_container_width=True,
+                      key="meta_show", on_click=meta_show_cb, args=([m["datei"] for m in _hits],),
+                      disabled=not _hits)
+
+            def _join(m, c):
+                return ", ".join(m["kategorien"].get(c, []))
+
+            _rows = [{
+                "Datei": m["name"], "Typ": m["typ"],
+                "Auflösung": f"{m['breite']}×{m['hoehe']}" if m.get("breite") else "",
+                "Dauer (s)": m.get("dauer_s"), "MB": m["groesse_mb"], "Rating": m.get("rating", ""),
+                "Künstler": _join(m, "artist"), "Charakter": _join(m, "character"),
+                "Copyright / Serie": _join(m, "copyright"), "Allgemein": _join(m, "general"),
+                "Meta": _join(m, "metadata"),
+                "Tags gesamt": len(m["tags"]), "Link": m.get("url", ""),
+            } for m in _hits]
+            st.dataframe(_rows, hide_index=True, use_container_width=True, height=min(320, 40 + 35 * len(_rows)),
+                         column_config={"Link": st.column_config.LinkColumn("Link", display_text="öffnen")})
+            if _hits:
+                _pick = st.selectbox("Alle Metadaten einer Datei", list(range(len(_hits))), key="meta_pick",
+                                     format_func=lambda i: _hits[i]["name"])
+                st.json(_hits[_pick], expanded=False)
+                import csv as _csv
+                import io as _io
+                _buf = _io.StringIO()
+                _w = _csv.DictWriter(_buf, fieldnames=list(_rows[0]), delimiter=";")
+                _w.writeheader()
+                _w.writerows(_rows)
+                _d1, _d2 = st.columns(2)
+                _d1.download_button("⬇ Tabelle (.csv)", _buf.getvalue().encode("utf-8-sig"), "metadaten.csv",
+                                    use_container_width=True, key="meta_csv")
+                _d2.download_button("⬇ Alles (.json)", json.dumps(_hits, ensure_ascii=False, indent=1),
+                                    "metadaten.json", use_container_width=True, key="meta_json")
 
 # Meldung zum Laden von Material (das Laden selbst passiert im Callback load_cb)
 _lm = st.session_state.pop("load_msg", None)

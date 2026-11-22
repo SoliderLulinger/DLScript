@@ -1,5 +1,19 @@
 # Änderungsprotokoll
 
+## 1.4-beta (2026-11-22)
+- **Gelbooru deutlich schneller:** Bisher hat gallery-dl nach *jeder* Datei die eingestellte Pause gemacht (Standard 2 s,
+  bei 100 Dateien also über 3 Minuten nur Warten) und alles nacheinander geladen. Jetzt eigener Gelbooru-Client:
+  Mit User-ID + API-Key liefert eine API-Anfrage 100 Beiträge samt Datei-Link und Tags; die Dateien laden zu viert
+  parallel, die Pause gilt nur noch zwischen den Trefferseiten. Ohne Key genauso, nur über die Webseiten. Schon
+  vorhandene Dateien werden erkannt (auch die von gallery-dl aus älteren Versionen), ohne die Seite abzurufen.
+  Ist nur User-ID *oder* API-Key ausgefüllt, gibt es einen Hinweis (dann läuft der langsamere Weg ohne Konto).
+- **Tags mit Kategorie:** Künstler, Charakter, Copyright/Serie, Allgemein, Meta (wie auf Gelbooru). In `tags.json`
+  zusätzlich Rating, Quelle, Beitragslink, Größe, Score, Datum, MD5. In JPEG/PNG als XMP-Stichwörter
+  (`dc:subject`) und hierarchisch (`Gelbooru|Charakter|…`, lesbar z. B. in Lightroom, digiKam, XnView);
+  Videos: `keywords`, `comment` (nach Kategorie), `description` (Link). Fremde XMP-Daten werden nie überschrieben.
+- **Neue Rubrik 7 · Metadaten:** alle Metadaten auslesen, Tags nach Kategorie mit Anzahl, Filtern nach Tags,
+  Treffer in der Galerie zeigen, CSV/JSON herunterladen, fehlende Kategorien für ältere Dateien ergänzen.
+
 ## 1.3.3-beta (2026-11-22)
 - **Gelbooru: alle Tags des Beitrags werden in den Metadaten hinterlegt** (alle Tags, die auf der Gelbooru-Seite
   stehen, auch Künstler/Charakter/Copyright). Bei JPEG und PNG als XMP-Stichwörter direkt in der Datei, ohne
