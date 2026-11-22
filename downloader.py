@@ -724,6 +724,7 @@ with col_left:
                     core.unmark_gelbooru_seen(ids)
                 st.session_state["gb_pre_posts"] = []
                 st.session_state["gb_pre_checked"] = set()
+                core.persist(gb_preload_pid=0)
                 st.success("Preload geleert – Posts erscheinen beim nächsten Mal wieder.")
 
         go = st.button("⬇ Download starten", type="primary", use_container_width=True)

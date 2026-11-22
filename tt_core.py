@@ -990,17 +990,19 @@ def _gb_fetch(sess, file_url: str, dest: Path) -> None:
 
 def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "") -> list[dict]:
     """Lädt so viele Seiten von Gelbooru, bis N Seiten mit *ungesehenen* Posts zusammengekommen sind.
-    Bereits gesehene Posts werden komplett übersprungen und zählen nicht mit.
-    Thumbnails werden lokal heruntergeladen, damit Streamlit sie anzeigen kann."""
+    Bereits gesehene Posts werden komplett übersprungen.
+    Merkt sich die letzte gescannte Seite, damit der nächste Aufruf dort weitermacht."""
     import tempfile
     gb = _GB(url, user_id, api_key)
     seen = set(SAVED.get("gb_seen_ids", []))
+    # Startseite merken, damit der zweite Preload nicht wieder bei 0 anfängt
+    start_pid = int(SAVED.get("gb_preload_pid", 0))
     results = []
     seen_local = set()
     thumb_dir = Path(tempfile.gettempdir()) / "dlscript_gb_thumbs"
     thumb_dir.mkdir(exist_ok=True)
-    target = pages * 42  # ungefähr so viele neue Posts wie N Seiten
-    max_pages_to_scan = max(pages * 15, 30)  # genug Spielraum, falls viel schon gesehen ist
+    target = pages * 42
+    max_pages_to_scan = max(pages * 20, 40)
 
     def _save_thumb(thumb_url: str, post_id: str) -> str:
         if not thumb_url:
@@ -1017,9 +1019,9 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
             pass
         return ""
 
-    pid = 0
+    pid = start_pid
     empty_streak = 0
-    while len(results) < target and pid < max_pages_to_scan:
+    while len(results) < target and (pid - start_pid) < max_pages_to_scan:
         try:
             found_on_page = 0
             if gb.api:
@@ -1064,13 +1066,15 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
                         break
             if found_on_page == 0:
                 empty_streak += 1
-                if empty_streak >= 4:
+                if empty_streak >= 6:
                     break
             else:
                 empty_streak = 0
         except Exception:
             break
         pid += 1
+    # Nächsten Startpunkt merken
+    persist(gb_preload_pid=pid)
     return results
 
 
