@@ -1,5 +1,13 @@
 # Änderungsprotokoll
 
+## 1.3.2-beta (2026-11-22)
+- **Gelbooru: Tags ausschließen** mit Minus, z. B. `-black_hair`. Gelbooru filtert serverseitig; beim Laden ohne
+  API-Key wird zusätzlich auf der Beitragsseite geprüft und Material mit ausgeschlossenem Tag übersprungen.
+  `-video` zusammen mit „Nur Videos" ergänzt kein `video` mehr.
+- **Immer volle Auflösung:** Ohne API-Key wird nur der Link „Original image" bzw. die Video-Quelle genommen,
+  nie Vorschau/Sample (Beiträge, die nur ein Sample anbieten, werden übersprungen). Bei Bildern wird die echte
+  Größe mit der Angabe der Seite verglichen; Abweichungen werden nach dem Download gemeldet.
+
 ## 1.3.1-beta (2026-11-22)
 - **Gelbooru ohne Konto, ohne API-Key, ohne Cookies:** Die Gelbooru-API verlangt serverseitig einen Key (HTTP 401).
   Sind User-ID/API-Key leer, lädt das Tool jetzt über die normalen Webseiten (Trefferliste → Beitrag →

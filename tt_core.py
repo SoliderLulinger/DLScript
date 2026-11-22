@@ -622,7 +622,7 @@ def build_gelbooru(text: str, want_videos: bool = True, want_images: bool = Fals
         key = _safe(tags.replace(" ", "_")) or "gelbooru"
         return text, key
     tokens = text.split()
-    if want_videos and not want_images and not any(t.lower() in ("video", "animated") for t in tokens):
+    if want_videos and not want_images and not any(t.lstrip("-").lower() in ("video", "animated") for t in tokens):
         tokens.append("video")  # sonst müsste gallery-dl alle Bilder durchsuchen
     elif want_images and not want_videos and not any(t.lstrip("-").lower() == "video" for t in tokens):
         tokens.append("-video")  # nur Bilder: Videos ausschließen
@@ -661,7 +661,11 @@ def _gelbooru_nokey(url, key, folder, want_videos, want_images, sleep, limit, ba
     q.pop("pid", None)
     ok_ext = (VIDEO_EXTS if want_videos else set()) | (IMAGE_EXTS if want_images else set())
     label_txt = f"gelbooru/{key}"
-    state = {"done": 0, "skipped": 0}
+    state = {"done": 0, "skipped": 0, "excluded": 0, "lowres": []}
+    # Ausgeschlossene Tags ("-black_hair"): Gelbooru filtert serverseitig; hier zusätzlich auf der
+    # Beitragsseite geprüft, falls die Suche sie nicht (vollständig) berücksichtigt.
+    excl = {t[1:].lower() for t in q.get("tags", "").split() if t.startswith("-") and len(t) > 1
+            and ":" not in t}
     seen: set = set()
     pid = 0
     lim = int(limit) if limit and int(limit) > 0 else 0
@@ -680,16 +684,25 @@ def _gelbooru_nokey(url, key, folder, want_videos, want_images, sleep, limit, ba
             if lim and state["done"] + state["skipped"] >= lim:
                 break
             vr = sess.get(f"{u.scheme}://{u.netloc}/index.php?page=post&s=view&id={pid_}", timeout=30)
+            page_tags = {_html.unescape(t).lower() for t in re.findall(
+                r'<li class="tag-type-[^"]*"[^>]*>.*?[?&;]tags=([^"&\s]+)', vr.text, re.S)}
+            page_tags = {t.replace("+", "_").replace("%20", "_") for t in page_tags}
+            if excl & page_tags:
+                state["excluded"] += 1
+                continue
+            # Nur die ORIGINALdatei (volle Auflösung); Vorschau-/Sample-Bilder werden nie genommen.
             m = (re.search(r'href=["\'](https?://[^"\']+)["\'][^>]*>\s*Original image', vr.text, re.I)
                  or re.search(r'<source[^>]+src=["\'](https?://[^"\']+)["\']', vr.text, re.I)
-                 or re.search(r'property=["\']og:video["\'][^>]*content=["\'](https?://[^"\']+)', vr.text, re.I)
-                 or re.search(r'property=["\']og:image["\'][^>]*content=["\'](https?://[^"\']+)', vr.text, re.I))
+                 or re.search(r'property=["\']og:video["\'][^>]*content=["\'](https?://[^"\']+)', vr.text, re.I))
             if not m:
                 continue
             file_url = _html.unescape(m.group(1))
+            if "/samples/" in file_url or "/thumbnails/" in file_url or "sample_" in file_url:
+                continue
             ext = Path(urlparse(file_url).path).suffix.lower()
             if ext not in ok_ext:
                 continue
+            size_m = re.search(r'Size:\s*(\d+)\s*x\s*(\d+)', vr.text)
             dest = folder / f"{key}_{pid_}{ext}"
             if dest.exists():
                 state["skipped"] += 1
@@ -702,6 +715,14 @@ def _gelbooru_nokey(url, key, folder, want_videos, want_images, sleep, limit, ba
                         for chunk in fr.iter_content(1 << 16):
                             fh.write(chunk)
                 tmp.replace(dest)
+                if size_m and ext in IMAGE_EXTS:
+                    try:
+                        from PIL import Image
+                        with Image.open(dest) as im:
+                            if im.size != (int(size_m.group(1)), int(size_m.group(2))):
+                                state["lowres"].append(dest.name)
+                    except Exception:  # noqa: BLE001
+                        pass
                 state["done"] += 1
                 set_progress(bar, (state["done"] / lim) if lim else 0.0, f"{state['done']} Dateien geladen")
                 status.info(f"{label_txt}: {state['done']} Dateien geladen … (ohne API-Key)")

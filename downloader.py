@@ -598,7 +598,9 @@ with col_left:
             gb_tags = st.text_input(
                 "Suchbegriffe (Tags, mit Leerzeichen) oder Gelbooru-Link",
                 value=SAVED.get("gb_tags", ""), placeholder="dancing 1girl",
-                help="Nur Videos: Tag 'video' wird ergänzt. Nur Bilder: '-video' schließt Videos aus.",
+                help="Tags ausschließen mit Minus davor, z. B. '-black_hair' (Material mit diesem Tag wird "
+                     "nicht geladen). Nur Videos: Tag 'video' wird ergänzt. Nur Bilder: '-video' "
+                     "schließt Videos aus. Geladen wird immer die Originaldatei in voller Auflösung.",
             )
             gb_user = st.text_input("Gelbooru User-ID (optional)", value=SAVED.get("gb_user", ""))
             gb_key = st.text_input("Gelbooru API-Key (optional)", value=SAVED.get("gb_key", ""),
@@ -1152,7 +1154,12 @@ elif cd_btn:
                 adopt_gallery()
                 msg = (f"Fertig: {done} neue Dateien, {state['skipped']} schon vorhanden. "
                        f"Ordner: {rel(folder)}")
+                if state.get("excluded"):
+                    msg += f" {state['excluded']} wegen ausgeschlossener Tags übersprungen."
                 status.success(msg)
+                if state.get("lowres"):
+                    note.warning("Achtung: Bei diesen Bildern passt die Auflösung nicht zur Angabe der "
+                                 "Seite: " + ", ".join(state["lowres"][:10]))
             except Exception as e:  # noqa: BLE001
                 core.history_add({"source": src, "label": key, "url": url, "target": str(_tgt or ""),
                                   "new": 0, "skipped": 0, "ok": False, "error": str(e)[:200],
