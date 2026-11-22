@@ -705,7 +705,7 @@ with col_left:
         if source == "Gelbooru":
             st.markdown("---")
             st.markdown("**Preload (auswählen vor dem Download)**")
-            pre_pages = st.number_input("Seiten vorladen (je ~42 Posts)", 1, 20, 2, key="gb_pre_pages")
+            pre_pages = st.number_input("Seiten vorladen (nur ungesehene)", 1, 20, 2, key="gb_pre_pages")
             c_pre, c_clear = st.columns(2)
             if c_pre.button("🔍 Preload starten", use_container_width=True, key="gb_preload"):
                 with st.spinner("Lade Vorschau …"):

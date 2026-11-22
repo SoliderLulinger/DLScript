@@ -989,8 +989,8 @@ def _gb_fetch(sess, file_url: str, dest: Path) -> None:
 
 
 def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "") -> list[dict]:
-    """Lädt die ersten N Seiten von Gelbooru und gibt eine Liste von Post-Zusammenfassungen zurück
-    (id, thumbnail, tags, rating). Bereits gesehene Posts werden herausgefiltert.
+    """Lädt so viele Seiten von Gelbooru, bis N Seiten mit *ungesehenen* Posts zusammengekommen sind.
+    Bereits gesehene Posts werden komplett übersprungen und zählen nicht mit.
     Thumbnails werden lokal heruntergeladen, damit Streamlit sie anzeigen kann."""
     import tempfile
     gb = _GB(url, user_id, api_key)
@@ -999,6 +999,8 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
     seen_local = set()
     thumb_dir = Path(tempfile.gettempdir()) / "dlscript_gb_thumbs"
     thumb_dir.mkdir(exist_ok=True)
+    target = pages * 42  # ungefähr so viele neue Posts wie N Seiten
+    max_pages_to_scan = pages * 8  # Sicherheit, falls fast alles schon gesehen ist
 
     def _save_thumb(thumb_url: str, post_id: str) -> str:
         if not thumb_url:
@@ -1015,7 +1017,8 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
             pass
         return ""
 
-    for pid in range(pages):
+    pid = 0
+    while len(results) < target and pid < max_pages_to_scan:
         try:
             if gb.api:
                 raw = gb.api_posts(gb.q.get("tags", ""), pid)
@@ -1033,6 +1036,8 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
                         "rating": p.get("rating", ""),
                         "file_url": _gb_unescape(p.get("file_url", "")),
                     })
+                    if len(results) >= target:
+                        break
             else:
                 r = gb.get({**gb.q, "page": "post", "s": "list", "pid": str(pid)})
                 if r.status_code != 200:
@@ -1051,9 +1056,12 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
                         thumb = gb.root + thumb
                     local = _save_thumb(thumb, i)
                     results.append({"id": i, "thumb": local, "tags": [], "rating": "", "file_url": ""})
+                    if len(results) >= target:
+                        break
         except Exception:
             break
-        if not results and pid > 0:
+        pid += 1
+        if not results and pid > 2:
             break
     return results
 
