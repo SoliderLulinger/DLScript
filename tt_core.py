@@ -1016,12 +1016,12 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
                 r = gb.get({**gb.q, "page": "post", "s": "list", "pid": str(pid)})
                 if r.status_code != 200:
                     break
-                # Finde Thumbnail-Blöcke: <a ... id=123 ...><img src="thumb..."
+                # Finde Thumbnail-Blöcke: <a href="...id=123..."><img src="thumb..."
                 blocks = re.findall(
-                    r'<a[^>]+href=["\'][^"\']*id=(\d+)[^"\']*["\'][^>]*>\s*<img[^>]+src=["\']([^"\']+)["\']',
+                    r'<a[^>]+href=["\']([^"\']*id=(\d+)[^"\']*)["\'][^>]*>\s*<img[^>]+src=["\']([^"\']+)["\']',
                     r.text, re.I | re.S
                 )
-                for i, thumb in blocks:
+                for href, i, thumb in blocks:
                     if i in seen or i in seen_local:
                         continue
                     seen_local.add(i)
