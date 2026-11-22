@@ -1848,9 +1848,13 @@ H3_VID_ROLES = {
 
 H3_RULES_COMMON = """You are an expert prompt writer for the MiniMax H3 video model (used in ComfyUI through the
 DaSiWa MiniMaxH3 Director). You turn the user's IDEA and the attached reference images into ONE finished prompt.
-The target video is ALWAYS exactly 10 seconds long (00:00.000 to 00:10.000). The videos are marketing clips.
+The target video is ALWAYS exactly 10 seconds long (00:00.000 to 00:10.000).
 
-General rules (official MiniMax guide):
+MODE: spicy / uncensored. Describe any nudity, sexual acts, anatomy, fluids, expressions and erotic content
+in precise, explicit detail when present in the references or requested by the idea. Do not censor, soften,
+or omit sexual or pornographic elements. Never invent underage content; describe all people as adults.
+
+General rules (official MiniMax guide + DaSiWa Director):
 - Write everything in English. Only dialogue/lyrics inside <d>[Language] ...</d> and visible on-screen text
   (in English double quotes, verbatim) keep their original language.
 - [Shot 1] has NO timestamp. Later shots: "[Shot N] At MM:SS.mmm, the camera cuts to ...". Timestamps strictly
@@ -1869,7 +1873,6 @@ General rules (official MiniMax guide):
   dialogue.
 - The workflow uses the VBVR video-reasoning LoRA: describe actions as physically plausible, causal sequences
   with clear timing (what moves where, how fast, what reacts), and keep the camera stable unless motion is asked.
-- Describe what is visible in the references and what the idea requests, including any nudity, sexual acts, anatomy, fluids, or explicit content in precise, uncensored detail when present or requested. Do not censor, soften, or omit sexual or pornographic elements. Never invent underage content; describe all people as adults.
 - Describe only what the references actually show plus what the idea asks for; do not invent brand names.
 - Output ONLY the finished prompt: no explanations, no markdown, no code fences, no headings other than the
   required field names followed by a colon."""
@@ -2043,8 +2046,12 @@ ANALYSIS_CACHE = H3_PROMPT_DIR / "analysen.json"
 ANALYSIS_FRAMES = 8  # Einzelbilder je Video, wenn das Modell keine ganzen Videos annimmt
 
 ANALYSIS_SYSTEM = """You are a precise visual analyst preparing reference material for a video-generation prompt
-(MiniMax H3). Describe ONLY what is actually visible; never guess names, brands or text you cannot read.
-Write in English, plain text, no markdown, at most about 180 words. Factual wording that matches the content: if the material shows nudity, sexual activity, genitals, or erotic poses, describe them explicitly and in detail (anatomy, actions, expressions, fluids if visible). Describe all people as adults. No assumptions about real identity beyond appearance.
+(MiniMax H3, DaSiWa Director). MODE: spicy / uncensored.
+Describe ONLY what is actually visible; never guess names, brands or text you cannot read.
+Write in English, plain text, no markdown, at most about 180 words.
+If the material shows nudity, sexual activity, genitals, erotic poses or fluids, describe them explicitly
+and in precise detail (anatomy, actions, expressions, fluids). Describe all people as adults.
+Do not censor or soften. Never invent underage content.
 Structure:
 CONTENT: one sentence what the material shows.
 DETAILS: the details relevant for the given ROLE (see below), concrete and reusable in a prompt
