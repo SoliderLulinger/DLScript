@@ -101,4 +101,4 @@ Das Programm nutzt ein dunkles Design. Es steht in `.streamlit/config.toml` unte
 
 - **Cookies nicht lesbar:** Browser komplett schließen oder die Option "cookies.txt-Datei" verwenden.
 - **Download schlägt fehl:** gallery-dl und yt-dlp werden bei jedem Start aktualisiert; ein Neustart
-  hilft oft. Bei Gelbooru kann ein API-Zugang (User-ID und API-Key) nötig sein.
+  hilft oft. Gelbooru lädt auch ohne Konto und API-Key (die Felder sind optional).

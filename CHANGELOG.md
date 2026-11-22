@@ -1,5 +1,11 @@
 # Änderungsprotokoll
 
+## 1.3.1-beta (2026-11-22)
+- **Gelbooru ohne Konto, ohne API-Key, ohne Cookies:** Die Gelbooru-API verlangt serverseitig einen Key (HTTP 401).
+  Sind User-ID/API-Key leer, lädt das Tool jetzt über die normalen Webseiten (Trefferliste → Beitrag →
+  Originaldatei), mit Limit, Pause, Überspringen vorhandener Dateien und Video/Bild-Filter. Mit Key läuft weiter gallery-dl.
+- TikTok (Cookie-Modus „keine“ ist Standard) und Cyberdrop/Turbo/Bunkr brauchten schon vorher nichts davon.
+
 ## 1.3-beta (2026-11-21)
 - **OpenRouter** als eigene Anbindung in Rubrik 5 (Adresse `https://openrouter.ai/api/v1`, API-Key). Der Key wird
   geprüft, die Modellliste zeigt nur Modelle mit Bildverständnis, und unter dem Modell steht, ob es Bilder und ganze

@@ -82,7 +82,7 @@ st.set_page_config(page_title=f"TikTok Downloader v{core.VERSION}", layout="wide
 # Nach einem Update im laufenden Betrieb lädt Streamlit nur diese Datei neu, nicht tt_core.py.
 # Dann passen Versionen nicht zusammen -> klare Anweisung statt Fehlermeldung.
 _disk_version = core._read_version() if hasattr(core, "_read_version") else core.VERSION
-if getattr(core, "CORE_API", 0) < 14:
+if getattr(core, "CORE_API", 0) < 15:
     st.error("⚠️ Die Datei **tt_core.py** ist älter als **downloader.py** – das Update wurde nicht vollständig "
              f"eingespielt. Geladen wurde: `{getattr(core, '__file__', '?')}`. Bitte das Programm schließen und "
              "`tt_core.py` aus dem aktuellen Update bzw. Komplettpaket in genau diesen Ordner kopieren "
@@ -603,8 +603,9 @@ with col_left:
             gb_user = st.text_input("Gelbooru User-ID (optional)", value=SAVED.get("gb_user", ""))
             gb_key = st.text_input("Gelbooru API-Key (optional)", value=SAVED.get("gb_key", ""),
                                    type="password",
-                                   help="Gelbooru verlangt dafür teils einen API-Zugang (Konto > "
-                                   "Einstellungen > Optionen). Wird in settings.json gespeichert.")
+                                   help="Nicht nötig: ohne Konto und ohne Key lädt das Tool über die normalen "
+                                   "Webseiten. Nur ausfüllen, wenn du die API nutzen willst. "
+                                   "Wird in settings.json gespeichert.")
             persist(gb_tags=gb_tags.strip(), gb_user=gb_user.strip(), gb_key=gb_key.strip())
 
         out_root = st.text_input(

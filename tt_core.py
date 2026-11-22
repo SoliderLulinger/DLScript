@@ -48,7 +48,7 @@ def _read_version() -> str:
 
 
 VERSION = _read_version()  # steht in der Datei version.txt im Programmordner
-CORE_API = 14  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
+CORE_API = 15  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
 def _say(msg: str) -> None:
     """Konsolenausgabe, die auch bei exotischer Windows-Codepage nie abstürzt."""
     try:
@@ -647,6 +647,71 @@ def ensure_gallery_dl(status=None) -> None:
                            + (r.stderr or "")[-200:])
 
 
+def _gelbooru_nokey(url, key, folder, want_videos, want_images, sleep, limit, bar, status, gallery) -> tuple:
+    """Gelbooru OHNE Konto/API-Key: liest die normalen Webseiten (Trefferliste -> Beitragsseite ->
+    Originaldatei). Die offizielle API verlangt seit einiger Zeit einen Key, die Webseiten nicht."""
+    import html as _html
+    from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
+
+    sess = requests.Session()
+    u = urlparse(url)
+    sess.headers.update({"User-Agent": UA, "Referer": f"{u.scheme}://{u.netloc}/"})
+    q = dict(parse_qsl(u.query))
+    q.update({"page": "post", "s": "list"})
+    q.pop("pid", None)
+    ok_ext = (VIDEO_EXTS if want_videos else set()) | (IMAGE_EXTS if want_images else set())
+    label_txt = f"gelbooru/{key}"
+    state = {"done": 0, "skipped": 0}
+    seen: set = set()
+    pid = 0
+    lim = int(limit) if limit and int(limit) > 0 else 0
+    while not (lim and state["done"] + state["skipped"] >= lim):
+        page_url = urlunparse(u._replace(path="/index.php", query=urlencode({**q, "pid": pid})))
+        r = sess.get(page_url, timeout=30)
+        if r.status_code != 200:
+            raise RuntimeError(f"Gelbooru antwortet mit Status {r.status_code} (ohne Konto).")
+        ids = [i for i in re.findall(r'[?&;]id=(\d+)', " ".join(re.findall(
+            r'href=["\']([^"\']*page=post[^"\']*s=view[^"\']*)["\']', r.text))) if i not in seen]
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            break
+        for pid_ in ids:
+            seen.add(pid_)
+            if lim and state["done"] + state["skipped"] >= lim:
+                break
+            vr = sess.get(f"{u.scheme}://{u.netloc}/index.php?page=post&s=view&id={pid_}", timeout=30)
+            m = (re.search(r'href=["\'](https?://[^"\']+)["\'][^>]*>\s*Original image', vr.text, re.I)
+                 or re.search(r'<source[^>]+src=["\'](https?://[^"\']+)["\']', vr.text, re.I)
+                 or re.search(r'property=["\']og:video["\'][^>]*content=["\'](https?://[^"\']+)', vr.text, re.I)
+                 or re.search(r'property=["\']og:image["\'][^>]*content=["\'](https?://[^"\']+)', vr.text, re.I))
+            if not m:
+                continue
+            file_url = _html.unescape(m.group(1))
+            ext = Path(urlparse(file_url).path).suffix.lower()
+            if ext not in ok_ext:
+                continue
+            dest = folder / f"{key}_{pid_}{ext}"
+            if dest.exists():
+                state["skipped"] += 1
+                status.info(f"{label_txt}: {state['done']} geladen, {state['skipped']} schon vorhanden …")
+            else:
+                tmp = dest.with_suffix(dest.suffix + ".part")
+                with sess.get(file_url, stream=True, timeout=60) as fr:
+                    fr.raise_for_status()
+                    with open(tmp, "wb") as fh:
+                        for chunk in fr.iter_content(1 << 16):
+                            fh.write(chunk)
+                tmp.replace(dest)
+                state["done"] += 1
+                set_progress(bar, (state["done"] / lim) if lim else 0.0, f"{state['done']} Dateien geladen")
+                status.info(f"{label_txt}: {state['done']} Dateien geladen … (ohne API-Key)")
+                gallery.add(str(dest))
+            if sleep:
+                time.sleep(int(sleep))
+        pid += 42
+    return state["done"], folder, state
+
+
 def download_gallerydl(url, source, key, out_root, want_videos, want_images, sleep, limit, extra_opts,
                        bar, status, note, gallery, target_dir=None) -> tuple:
     """Lädt per gallery-dl (Cyberdrop, Turbo, Bunkr, Gelbooru) in den gewählten Zielordner
@@ -655,6 +720,10 @@ def download_gallerydl(url, source, key, out_root, want_videos, want_images, sle
     folder = Path(target_dir) if target_dir else resolve_path(out_root) / source / key
     folder.mkdir(parents=True, exist_ok=True)
     label_txt = f"{source}/{key}"
+
+    if source == "gelbooru" and not ((extra_opts or {}).get("api-key") and (extra_opts or {}).get("user-id")):
+        # Kein Konto / kein API-Key nötig: Webseiten-Weg statt API
+        return _gelbooru_nokey(url, key, folder, want_videos, want_images, sleep, limit, bar, status, gallery)
 
     cmd = [sys.executable, "-m", "gallery_dl", "-D", str(folder),
            "--download-archive", str(folder / ".gdl_archive.sqlite"),
@@ -706,8 +775,8 @@ def download_gallerydl(url, source, key, out_root, want_videos, want_images, sle
         msg = " | ".join(tail) or f"gallery-dl Fehlercode {proc.returncode}"
         hint = ""
         if source == "gelbooru" and ("401" in msg or "api" in msg.lower()):
-            hint = (" Gelbooru verlangt evtl. einen API-Zugang: User-ID und API-Key stehen "
-                    "in deinem Gelbooru-Konto unter Einstellungen > Optionen.")
+            hint = (" Der angegebene API-Key / die User-ID wurde abgelehnt. Beides ist optional: "
+                    "leer lassen, dann lädt das Tool ohne Konto.")
         if "nsupported" in msg or "No suitable extractor" in msg:
             hint = (" Diese Domain wird von gallery-dl evtl. (noch) nicht erkannt. Das Tool "
                     "aktualisiert gallery-dl bei jedem Start; ein Neustart kann helfen.")
