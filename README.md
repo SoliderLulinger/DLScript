@@ -41,6 +41,9 @@ tiktok-tool/
         ├── <username>_beschreibung.txt, <username>_profilbild.jpg
         ├── <username>_Screenshots/    Screenshots aus Rubrik 5 (<Videoname>_01.jpg …)
         └── markierungen.json      deine 👍 👎 ⭐ (nur wenn du etwas markiert hast)
+    └── gelbooru/<suche>/
+        ├── <suche>_<id>.jpg|png|mp4 …   Originaldateien, Tags als Stichwörter eingebettet (JPEG/PNG; Videos mit ffmpeg)
+        └── tags.json              alle Tags je Datei mit Kategorie, Rating, Quelle, Link
 ```
 
 Alle Pfade sind relativ zum Ordner, in dem `downloader.py` liegt. Der Zielordner lässt sich in
@@ -69,6 +72,10 @@ der App ändern. Das Tool legt keine Protokoll- oder Log-Dateien an.
    (Analyse unter jeder Referenz, bearbeitbar), dann der Prompt daraus geschrieben. Das Modell
    muss Bilder verstehen (z. B. Qwen2.5-VL, Gemma 3). Der Prompt wird in `h3_prompts/` gespeichert, dazu die
    Reihenfolge, in der die Referenzen in DaSiWa geladen werden müssen.
+7. **Metadaten:** Die unter 3 angehakten Ordner (sonst das geladene Material) auslesen: Auflösung, Dauer, Größe,
+   alle Tags, aufgeteilt in Künstler, Charakter, Copyright/Serie, Allgemein und Meta, dazu Rating, Quelle und Link.
+   Tags je Kategorie mit Anzahl, Filter nach Tags (alle / mindestens einer), Treffer in der Galerie zeigen, Tabelle als
+   CSV oder alles als JSON herunterladen. "Fehlende Kategorien ergänzen" holt die Kategorien für ältere Dateien nach.
 
 Die Regler "Breite der linken Spalte" und "Höhe der Galerie" werden gespeichert. Videos laden und
 spielen nur, solange sie im sichtbaren Bereich sind.
