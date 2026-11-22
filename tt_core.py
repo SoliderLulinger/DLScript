@@ -990,11 +990,31 @@ def _gb_fetch(sess, file_url: str, dest: Path) -> None:
 
 def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "") -> list[dict]:
     """Lädt die ersten N Seiten von Gelbooru und gibt eine Liste von Post-Zusammenfassungen zurück
-    (id, thumbnail, tags, rating). Bereits gesehene Posts werden herausgefiltert."""
+    (id, thumbnail, tags, rating). Bereits gesehene Posts werden herausgefiltert.
+    Thumbnails werden lokal heruntergeladen, damit Streamlit sie anzeigen kann."""
+    import tempfile
     gb = _GB(url, user_id, api_key)
     seen = set(SAVED.get("gb_seen_ids", []))
     results = []
     seen_local = set()
+    thumb_dir = Path(tempfile.gettempdir()) / "dlscript_gb_thumbs"
+    thumb_dir.mkdir(exist_ok=True)
+
+    def _save_thumb(thumb_url: str, post_id: str) -> str:
+        if not thumb_url:
+            return ""
+        dest = thumb_dir / f"{post_id}.jpg"
+        if dest.exists():
+            return str(dest)
+        try:
+            r = gb.s.get(thumb_url, timeout=15)
+            if r.ok and r.content:
+                dest.write_bytes(r.content)
+                return str(dest)
+        except Exception:
+            pass
+        return ""
+
     for pid in range(pages):
         try:
             if gb.api:
@@ -1004,19 +1024,19 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
                     if pid_str in seen or pid_str in seen_local:
                         continue
                     seen_local.add(pid_str)
+                    thumb_url = _gb_unescape(p.get("preview_url", "") or p.get("sample_url", ""))
+                    local = _save_thumb(thumb_url, pid_str)
                     results.append({
                         "id": pid_str,
-                        "thumb": _gb_unescape(p.get("preview_url", "") or p.get("sample_url", "")),
+                        "thumb": local,
                         "tags": [_gb_unescape(t) for t in str(p.get("tags", "")).split()],
                         "rating": p.get("rating", ""),
                         "file_url": _gb_unescape(p.get("file_url", "")),
                     })
             else:
-                # Web-Modus: Liste parsen und Thumbnails besser zuordnen
                 r = gb.get({**gb.q, "page": "post", "s": "list", "pid": str(pid)})
                 if r.status_code != 200:
                     break
-                # Finde Thumbnail-Blöcke: <a href="...id=123..."><img src="thumb..."
                 blocks = re.findall(
                     r'<a[^>]+href=["\']([^"\']*id=(\d+)[^"\']*)["\'][^>]*>\s*<img[^>]+src=["\']([^"\']+)["\']',
                     r.text, re.I | re.S
@@ -1025,12 +1045,12 @@ def preload_gelbooru(url: str, pages: int, user_id: str = "", api_key: str = "")
                     if i in seen or i in seen_local:
                         continue
                     seen_local.add(i)
-                    # Stelle sicher, dass die URL absolut ist
                     if thumb.startswith("//"):
                         thumb = "https:" + thumb
                     elif thumb.startswith("/"):
                         thumb = gb.root + thumb
-                    results.append({"id": i, "thumb": thumb, "tags": [], "rating": "", "file_url": ""})
+                    local = _save_thumb(thumb, i)
+                    results.append({"id": i, "thumb": local, "tags": [], "rating": "", "file_url": ""})
         except Exception:
             break
         if not results and pid > 0:
