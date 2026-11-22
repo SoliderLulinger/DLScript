@@ -1162,6 +1162,42 @@ def download_gelbooru(url, key, folder, want_videos, want_images, sleep, limit, 
     ex = ThreadPoolExecutor(max_workers=GB_WORKERS)
     only_set = set(str(i) for i in (only_ids or []))
     try:
+        if only_set:
+            # Direkt die ausgewählten IDs laden
+            posts = [{"id": i} for i in only_set]
+            todo = [p for p in posts if str(p["id"]) not in have]
+            state["skipped"] += len(posts) - len(todo)
+            running = set()
+            it = iter(todo)
+            while True:
+                while len(running) < GB_WORKERS:
+                    nxt = next(it, None)
+                    if nxt is None:
+                        break
+                    running.add(ex.submit(work, nxt))
+                if not running:
+                    break
+                finished, running = _wait(running, return_when=FIRST_COMPLETED)
+                for f in finished:
+                    try:
+                        kind, post, dest = f.result()
+                    except Exception:
+                        state["errors"] += 1
+                        continue
+                    if kind in ("done", "lowres"):
+                        state["done"] += 1
+                        if dest:
+                            gallery.add(str(dest))
+                        if kind == "lowres":
+                            state["lowres"].append(post["id"])
+                    elif kind == "skipped":
+                        state["skipped"] += 1
+                    elif kind == "excluded":
+                        state["excluded"] += 1
+                    elif kind == "nofile":
+                        state["nofile"] += 1
+            return state["done"], folder, state
+
         while budget_left():
             # -- eine Seite Treffer holen --
             if gb.api:
@@ -1177,8 +1213,6 @@ def download_gelbooru(url, key, folder, want_videos, want_images, sleep, limit, 
                 posts = [{"id": i} for i in gb.web_ids(pid)]
             if not posts:
                 break
-            if only_set:
-                posts = [p for p in posts if str(p["id"]) in only_set]
             pages += 1
             # -- Dateien parallel laden --
             todo = []
