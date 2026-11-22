@@ -876,6 +876,8 @@ class _GB:
         self.api = bool(self.user_id and self.api_key)
         self.s = requests.Session()
         self.s.headers.update({"User-Agent": UA, "Referer": self.root + "/"})
+        # Zeigt auch extreme / hinter Checkbox versteckte Inhalte (gore etc.)
+        self.s.cookies.set("fringeBenefits", "yup", domain=self.u.netloc)
         self.type_cache: dict = {}
 
     def get(self, params: dict, timeout=30):
