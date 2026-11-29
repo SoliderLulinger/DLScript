@@ -1,4 +1,4 @@
-# TikTok Downloader (Version 1.5.1-beta)
+# TikTok Downloader (Version 1.5.2-beta)
 
 Lädt Videos von TikTok-Accounts (yt-dlp) sowie Alben und Suchen von Cyberdrop, Turbo, Bunkr
 und Gelbooru (gallery-dl) herunter, zeigt sie in einer Galerie und lässt dich sie selbst mit

@@ -343,8 +343,9 @@ def ref_clear():
     st.session_state.p_refs = []
 
 
-def toggle_chat(path: str):
-    """Knopf '💬 Für Chat' unter einem Bild: in den Chat nehmen bzw. wieder herausnehmen."""
+def toggle_chat(path: str, *_old):
+    """Knopf '💬 Für Chat' unter einem Bild: in den Chat nehmen bzw. wieder herausnehmen.
+    (*_old: verträgt auch noch den Aufruf des früheren Hakens, falls nach einem Update die alte Seite offen war.)"""
     imgs = list(st.session_state.chat_imgs)
     if path in imgs:
         imgs.remove(path)
@@ -415,7 +416,7 @@ class Gallery:
                             help="Als Referenz für '6 · H3-Prompt' verwenden (Reihenfolge = Reihenfolge der Haken).")
                 if core.media_kind(path) == "image":
                     _on = path in st.session_state.chat_imgs
-                    st.button("✅ Im Chat" if _on else "💬 Für Chat", key=f"pchat::{path}", on_click=toggle_chat,
+                    st.button("✅ Im Chat" if _on else "💬 Für Chat", key=f"chatbtn::{path}", on_click=toggle_chat,
                               args=(path,), type="primary" if _on else "secondary", use_container_width=True,
                               help="Nur diese Bilder verwendet '8 · Chat über die Person'. Nochmal klicken nimmt "
                                    "das Bild wieder heraus.")

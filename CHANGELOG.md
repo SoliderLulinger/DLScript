@@ -1,5 +1,9 @@
 # Änderungsprotokoll
 
+## 1.5.2-beta (2026-11-29)
+- **Absturz behoben** beim Klick auf „Für Chat“ (`TypeError: toggle_chat() takes 1 positional argument but 2 were
+  given`), wenn nach dem Update noch die alte Seite mit dem Haken offen war. Der Knopf hat jetzt einen eigenen Schlüssel.
+
 ## 1.5.1-beta (2026-11-29)
 - **„💬 Für Chat“ ist jetzt ein Knopf** unter jedem Bild der Galerie (gewählt: „✅ Im Chat“, nochmal klicken nimmt es
   heraus). Der Stand von 1.5-beta auf GitHub enthielt den Haken und die eigenen Chat-Analysen noch nicht – ist nachgeholt.
