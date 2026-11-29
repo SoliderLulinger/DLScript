@@ -1,5 +1,14 @@
 # Änderungsprotokoll
 
+## 1.5-beta (2026-11-29)
+- **Neue Rubrik 8 · Chat über die Person:** Die mit ⭐ und/oder 👍 markierten Bilder (aus den angezeigten oder allen
+  geladenen, max. 24) werden vom Modell aus Rubrik 5 einmal analysiert; die Analysen sind bearbeitbar und werden
+  gespeichert (`h3_prompts/analysen.json`, eigener Eintrag „Chat (Person)“). Danach chattest du mit dem Modell über
+  die Person: Analysen und ganzer Gesprächsverlauf gehen bei jeder Nachricht mit, Bilder optional zusätzlich.
+  Das Modell versucht nicht, die Person zu identifizieren, und spekuliert nicht über private Daten.
+  Gespräche landen in `chats/chat_<datum>.txt` und lassen sich herunterladen.
+- Intern: `ai_chat_messages()` für Anfragen mit Verlauf (Ollama, LM Studio, OpenRouter, OpenAI-kompatibel).
+
 ## 1.4-beta (2026-11-22)
 - **Gelbooru-Preload:** Vor dem Download Seiten mit *ungesehenen* Posts als Vorschau laden, anhaken und nur die
   angehakten laden. Gesehene Posts liegen in `gb_seen.json` (nicht mehr in settings.json), die Position wird pro
