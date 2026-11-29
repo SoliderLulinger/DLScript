@@ -1,11 +1,12 @@
 # Änderungsprotokoll
 
 ## 1.5-beta (2026-11-29)
-- **Neue Rubrik 8 · Chat über die Person:** Die mit ⭐ und/oder 👍 markierten Bilder (aus den angezeigten oder allen
-  geladenen, max. 24) werden vom Modell aus Rubrik 5 einmal analysiert; die Analysen sind bearbeitbar und werden
-  gespeichert (`h3_prompts/analysen.json`, eigener Eintrag „Chat (Person)“). Danach chattest du mit dem Modell über
-  die Person: Analysen und ganzer Gesprächsverlauf gehen bei jeder Nachricht mit, Bilder optional zusätzlich.
-  Das Modell versucht nicht, die Person zu identifizieren, und spekuliert nicht über private Daten.
+- **Neue Rubrik 8 · Chat über die Person:** In der Galerie unter jedem Bild der Haken „💬 Für Chat“; nur diese Bilder
+  (max. 24) verwendet der Chat. Das Modell aus Rubrik 5 analysiert sie einmal – eigene Analyse, unabhängig von den
+  I2V-/Ref2Video-Analysen aus Rubrik 6 (eigener Speicher `chats/analysen.json`), bearbeitbar. Danach chattest du mit dem
+  Modell über die Person: Analysen und ganzer Gesprächsverlauf gehen bei jeder Nachricht mit, Bilder optional
+  zusätzlich. „🤔 Deine Meinung?“ fragt nach der ehrlichen Meinung des Bots; er antwortet dann mit eigener Einschätzung
+  statt auszuweichen. Das Modell versucht nicht, die Person zu identifizieren, und spekuliert nicht über private Daten.
   Gespräche landen in `chats/chat_<datum>.txt` und lassen sich herunterladen.
 - Intern: `ai_chat_messages()` für Anfragen mit Verlauf (Ollama, LM Studio, OpenRouter, OpenAI-kompatibel).
 
