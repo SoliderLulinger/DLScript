@@ -343,15 +343,14 @@ def ref_clear():
     st.session_state.p_refs = []
 
 
-def chat_take_cb(pick: str, mode: str):
-    """Markierte Bilder (⭐ / 👍) aus dem angezeigten oder ganzen geladenen Material in den Chat übernehmen."""
-    shown = st.session_state.get("media_shown")
-    src = st.session_state.media_list if (mode == "all" or shown is None) else shown
-    new = core.chat_pick_images(src, pick)
-    imgs = list(dict.fromkeys(list(st.session_state.chat_imgs) + new))[:core.CHAT_MAX_IMAGES]
+def toggle_chat(path: str, key: str):
+    """Haken '💬 Für Chat' unter einem Bild gesetzt/entfernt (Reihenfolge = Reihenfolge der Haken)."""
+    imgs = [p for p in st.session_state.chat_imgs if p != path]
+    if st.session_state.get(key) and len(imgs) < core.CHAT_MAX_IMAGES:
+        imgs.append(path)
+    elif st.session_state.get(key):
+        st.session_state.chat_msg = f"Höchstens {core.CHAT_MAX_IMAGES} Bilder im Chat."
     st.session_state.chat_imgs = imgs
-    st.session_state.chat_msg = (f"{len(new)} markierte Bilder gefunden, {len(imgs)} im Chat"
-                                 + (f" (höchstens {core.CHAT_MAX_IMAGES})." if len(new) > len(imgs) else "."))
 
 
 def chat_remove_cb(path: str):
@@ -368,7 +367,7 @@ def chat_reset_cb(images: bool):
 
 
 def chat_ana_edit(path: str, model: str, key: str):
-    core.set_analysis(path, core.CHAT_ROLE, model, st.session_state.get(key, ""))
+    core.chat_set_analysis(path, model, st.session_state.get(key, ""))
 
 
 def _chat_ana_key(path: str, model: str) -> str:
@@ -412,6 +411,11 @@ class Gallery:
                 st.session_state[_pk] = is_ref(path)
                 st.checkbox("🎬 Für Prompt", key=_pk, on_change=toggle_ref, args=(path, _pk),
                             help="Als Referenz für '6 · H3-Prompt' verwenden (Reihenfolge = Reihenfolge der Haken).")
+                if core.media_kind(path) == "image":
+                    _ck = f"pchat::{path}"
+                    st.session_state[_ck] = path in st.session_state.chat_imgs
+                    st.checkbox("💬 Für Chat", key=_ck, on_change=toggle_chat, args=(path, _ck),
+                                help="Nur die hier angehakten Bilder verwendet '8 · Chat über die Person'.")
             name = Path(path).name
             st.caption(name if len(name) <= 38 else name[:35] + "…")
         self.count += 1
@@ -1237,33 +1241,24 @@ with col_left:
 
     # ---- 8 Chat über die Person ------------------------------------------
     with st.expander("8 · Chat über die Person", expanded=False):
-        st.caption("Das Modell aus Rubrik 5 analysiert die von dir markierten Bilder (⭐ / 👍) einmal und behält "
-                   "die Analysen für das ganze Gespräch. Danach kannst du dich mit ihm über die Person auf den "
-                   "Bildern unterhalten (Aussehen, Outfits, Posen, Vergleiche, Ideen). Das Modell muss Bilder "
+        st.caption("Das Modell aus Rubrik 5 analysiert die mit '💬 Für Chat' angehakten Bilder einmal (eigene "
+                   "Analyse, unabhängig von Rubrik 6) und behält sie für das ganze Gespräch. Danach kannst du dich "
+                   "mit ihm über die Person unterhalten und nach seiner Meinung fragen. Das Modell muss Bilder "
                    "verstehen können.")
         _ai8 = {"backend": ai_backend, "host": ai_host, "key": ai_key, "model": ai_model, "ctx": int(h3_ctx)}
         _cm = st.session_state.pop("chat_msg", None)
         if _cm:
             st.info(_cm)
-        if not st.session_state.media_list:
-            st.caption("Lade zuerst Medien unter '3 · Medien laden' und markiere Bilder mit ⭐ oder 👍.")
-        else:
-            _q1, _q2 = st.columns([2, 3])
-            _pick = _q1.selectbox("Markierung", list(core.CHAT_PICKS), index=2, key="chat_pick")
-            _q2.caption("Übernehmen aus …")
-            _t1, _t2 = _q2.columns(2)
-            _t1.button("angezeigten", on_click=chat_take_cb, args=(_pick, "shown"), key="chat_take_shown",
-                       use_container_width=True, help="Nur Bilder, die rechts (nach den Filtern) angezeigt werden – "
-                       "so wählst du z. B. nur eine Person.")
-            _t2.button("allen geladenen", on_click=chat_take_cb, args=(_pick, "all"), key="chat_take_all",
-                       use_container_width=True)
+        if not st.session_state.chat_imgs:
+            st.caption("Lade Medien unter '3 · Medien laden' und setze in der Galerie unter den Bildern den Haken "
+                       "'💬 Für Chat'. Nur diese Bilder verwendet der Chat.")
         _ci = [p for p in st.session_state.chat_imgs if Path(p).is_file()]
         st.session_state.chat_imgs = _ci
         st.markdown(f"**Bilder im Chat** ({len(_ci)})")
         _ana8 = {}
         for _i, _p in enumerate(_ci, start=1):
             _ak = _chat_ana_key(_p, ai_model)
-            st.session_state.setdefault(_ak, core.get_analysis(_p, core.CHAT_ROLE, ai_model))
+            st.session_state.setdefault(_ak, core.chat_get_analysis(_p, ai_model))
             _ana8[_p] = st.session_state.get(_ak, "")
         if _ci:
             with st.container(height=300, border=True):
@@ -1294,16 +1289,21 @@ with col_left:
         _hist = st.session_state.chat_hist
         with st.container(height=420, border=True):
             if not _hist:
-                st.caption("Noch keine Nachrichten. Beispiel: 'Beschreib mir die Person.' · 'Welches Outfit wirkt "
-                           "am besten?' · 'Was unterscheidet Bild 2 und Bild 5?'")
+                st.caption("Noch keine Nachrichten. Beispiel: 'Beschreib mir die Person.' · 'Wie findest du sie?' · "
+                           "'Welches Outfit wirkt am besten?' · 'Was unterscheidet Bild 2 und Bild 5?'")
             for _m in _hist:
                 with st.chat_message("user" if _m["role"] == "user" else "assistant"):
                     st.markdown(_m["content"])
         with st.form("chat_form", clear_on_submit=True, border=False):
             _txt = st.text_area("Nachricht", key="chat_in", height=90, label_visibility="collapsed",
                                 placeholder="Schreib etwas über die Person …")
-            chat_send = st.form_submit_button("💬 Senden", type="primary", use_container_width=True,
-                                              disabled=not _ci)
+            _s1, _s2 = st.columns([3, 2])
+            chat_send = _s1.form_submit_button("💬 Senden", type="primary", use_container_width=True,
+                                               disabled=not _ci)
+            chat_op = _s2.form_submit_button("🤔 Deine Meinung?", use_container_width=True, disabled=not _ci,
+                                             help="Fragt den Bot nach seiner ehrlichen Meinung zur Person.")
+        if chat_op:
+            _txt, chat_send = (_txt.strip() + "\n\n" if _txt.strip() else "") + core.CHAT_OPINION_ASK, True
         if (chat_send and _txt.strip()) or chat_ana:
             _bar8 = st.progress(0.0)
             st.session_state.chat_err = ""

@@ -2369,9 +2369,9 @@ def save_h3_prompt(mode: str, idea: str, result: dict) -> Path:
 # 8. Chat über die Person (markierte Bilder analysieren, danach darüber schreiben)
 # ==========================================================================
 CHAT_DIR = BASE_DIR / "chats"
-CHAT_ROLE = "Chat (Person)"  # Schlüssel der Analyse im Analyse-Speicher (h3_prompts/analysen.json)
+CHAT_ANALYSIS_CACHE = CHAT_DIR / "analysen.json"  # eigener Speicher, unabhängig von den H3-Analysen (Rubrik 6)
 CHAT_MAX_IMAGES = 24
-CHAT_PICKS = {"⭐ Favoriten": ("fav",), "👍 Gut": ("up",), "⭐ oder 👍": ("fav", "up")}
+CHAT_OPINION_ASK = "Was ist deine ehrliche Meinung zu der Person auf den Bildern? Was gefällt dir, was weniger?"
 
 CHAT_ANALYSIS_SYSTEM = """You are a careful visual analyst. Describe the person (or people) in this image so that
 someone can later talk about their look without seeing the image.
@@ -2392,6 +2392,9 @@ Regeln:
 - Versuche nie, die Person zu identifizieren, und spekuliere nicht über Namen, Wohnort, Arbeitsplatz, Kontakte
   oder andere private Daten.
 - Keine sexualisierten Beschreibungen oder Geschichten über die Person.
+- Fragt der Nutzer nach deiner Meinung, gib eine eigene, ehrliche Meinung ab (in der Ich-Form) statt auszuweichen:
+  was dir an Ausstrahlung, Styling, Outfits, Posen und Bildern gefällt und was weniger, mit Begründung.
+  Bleib dabei respektvoll, ohne abwertende Kommentare über Körper oder Aussehen.
 - Gut geeignet bist du für: Aussehen, Styling, Outfits, Frisur, Posen, Bildwirkung, Vergleiche zwischen den
   Bildern, Ideen für Fotos/Videos und Prompt-Texte.
 
@@ -2399,25 +2402,35 @@ BILDANALYSEN:
 {analyses}"""
 
 
-def chat_pick_images(paths, pick: str) -> list[str]:
-    """Bilder (keine Videos) aus der Liste, die du passend markiert hast (⭐ und/oder 👍)."""
-    want = CHAT_PICKS.get(pick, ("fav", "up"))
-    cache: dict = {}
-    out = []
-    for p in paths:
-        if media_kind(p) != "image":
-            continue
-        lab = find_label(p, cache) or {}
-        if ("fav" in want and lab.get("fav")) or ("up" in want and lab.get("manual") == "up"):
-            out.append(str(p))
-    return out
+def _chat_cache_load() -> dict:
+    try:
+        d = json.loads(CHAT_ANALYSIS_CACHE.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def chat_get_analysis(path, model: str) -> str:
+    """Gespeicherte Chat-Analyse eines Bildes (oder ''). Unabhängig von den Analysen für die H3-Prompts."""
+    return _chat_cache_load().get(f"{Path(path).resolve()}|{_file_sig(path)}|{model}", {}).get("text", "")
+
+
+def chat_set_analysis(path, model: str, text: str, how: str = "bearbeitet") -> None:
+    d = _chat_cache_load()
+    d[f"{Path(path).resolve()}|{_file_sig(path)}|{model}"] = {
+        "text": (text or "").strip(), "how": how, "time": datetime.now().isoformat(timespec="seconds")}
+    try:
+        CHAT_DIR.mkdir(exist_ok=True)
+        CHAT_ANALYSIS_CACHE.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def chat_analyze(path, ai: dict, force: bool = False) -> tuple[str, str]:
     """Analysiert ein Bild für den Chat (gespeichert, wird wiederverwendet). Rückgabe: (Text, Art)."""
     model = ai.get("model", "")
     if not force:
-        old = get_analysis(path, CHAT_ROLE, model)
+        old = chat_get_analysis(path, model)
         if old:
             return old, "gespeichert"
     text = ai_chat(ai.get("backend", ""), ai.get("host", ""), ai.get("key", ""), model, CHAT_ANALYSIS_SYSTEM,
@@ -2425,7 +2438,7 @@ def chat_analyze(path, ai: dict, force: bool = False) -> tuple[str, str]:
     text = _clean_answer(text)
     if not text:
         raise RuntimeError(f"{Path(path).name}: das Modell hat keine Analyse geliefert.")
-    set_analysis(path, CHAT_ROLE, model, text, "Chat")
+    chat_set_analysis(path, model, text, "Bild")
     return text, "Bild"
 
 
