@@ -48,7 +48,7 @@ def _read_version() -> str:
 
 
 VERSION = _read_version()  # steht in der Datei version.txt im Programmordner
-CORE_API = 17  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
+CORE_API = 18  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
 def _say(msg: str) -> None:
     """Konsolenausgabe, die auch bei exotischer Windows-Codepage nie abstürzt."""
     try:
@@ -71,8 +71,13 @@ HIDDEN_DIRS = {"screenshots_ai_checked", "ref2video_auswahl", "screenshots_ai"}
 
 
 def is_hidden_dir(name: str) -> bool:
-    """Tool-Ordner, die nie als Material oder Zielordner angezeigt werden (auch <Ordner>_Screenshots)."""
-    return name in HIDDEN_DIRS or name.endswith(SHOTS_SUFFIX)
+    """Ordner früherer Versionen, die nie als Material oder Zielordner angezeigt werden."""
+    return name in HIDDEN_DIRS
+
+
+def is_shots_dir(name: str) -> bool:
+    """Screenshot-Ordner (<Ordner>_Screenshots): als Material ladbar, aber kein Download-Ziel."""
+    return name.endswith(SHOTS_SUFFIX)
 
 MARKS_FILE = "markierungen.json"  # deine 👍 👎 ⭐ je Ordner (einzige Datei, die das Tool zu Medien anlegt)
 

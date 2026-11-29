@@ -1,5 +1,12 @@
 # Änderungsprotokoll
 
+## 1.5.1-beta (2026-11-29)
+- **„💬 Für Chat“ ist jetzt ein Knopf** unter jedem Bild der Galerie (gewählt: „✅ Im Chat“, nochmal klicken nimmt es
+  heraus). Der Stand von 1.5-beta auf GitHub enthielt den Haken und die eigenen Chat-Analysen noch nicht – ist nachgeholt.
+- **Screenshots laden:** Screenshot-Ordner (`<Ordner>_Screenshots`) erscheinen unter „3 · Medien laden“ als eigener
+  📸-Ordner und lassen sich laden (auch über „Auch Unterordner wählen“). So kannst du Screenshots markieren und für
+  den Chat wählen. Als Download-Ziel werden sie weiterhin nicht angeboten.
+
 ## 1.5-beta (2026-11-29)
 - **Neue Rubrik 8 · Chat über die Person:** In der Galerie unter jedem Bild der Haken „💬 Für Chat“; nur diese Bilder
   (max. 24) verwendet der Chat. Das Modell aus Rubrik 5 analysiert sie einmal – eigene Analyse, unabhängig von den

@@ -1,4 +1,4 @@
-# TikTok Downloader (Version 1.5-beta)
+# TikTok Downloader (Version 1.5.1-beta)
 
 Lädt Videos von TikTok-Accounts (yt-dlp) sowie Alben und Suchen von Cyberdrop, Turbo, Bunkr
 und Gelbooru (gallery-dl) herunter, zeigt sie in einer Galerie und lässt dich sie selbst mit
@@ -58,7 +58,7 @@ der App ändern. Das Tool legt keine Protokoll- oder Log-Dateien an.
    eintragen, bei den Album-Quellen den Zielordner anhaken, "Download starten". Schon geladene Dateien
    werden übersprungen. Album-Quellen nur für Material, das du nutzen darfst.
 2. **TikTok-Cookies:** Anmeldung aus dem Browser lesen oder eine `cookies.txt` verwenden.
-3. **Medien laden:** Ordner anhaken und laden. Rechts erscheinen Videos und Bilder mit den Knöpfen
+3. **Medien laden:** Ordner anhaken und laden (Screenshot-Ordner erscheinen mit 📸 und lassen sich ebenfalls laden). Rechts erscheinen Videos und Bilder mit den Knöpfen
    👍 👎 ⭐ (nochmal klicken nimmt die Markierung zurück). "Nur markiertes Material laden" zeigt nur,
    was du markiert hast. Unter "🔎 Filter & Sortierung" filterst du nach Markierung, Typ und
    Eigenschaft (⭐, 👍, 👎, ohne 👎) und sortierst, z. B. Favoriten zuerst.
@@ -79,8 +79,8 @@ der App ändern. Das Tool legt keine Protokoll- oder Log-Dateien an.
    alle Tags, aufgeteilt in Künstler, Charakter, Copyright/Serie, Allgemein und Meta, dazu Rating, Quelle und Link.
    Tags je Kategorie mit Anzahl, Filter nach Tags (alle / mindestens einer), Treffer in der Galerie zeigen, Tabelle als
    CSV oder alles als JSON herunterladen. "Fehlende Kategorien ergänzen" holt die Kategorien für ältere Dateien nach.
-8. **Chat über die Person:** In der Galerie unter den Bildern "💬 Für Chat" anhaken (höchstens 24); nur diese Bilder
-   verwendet der Chat. Jedes Bild wird einmal analysiert, unabhängig von den Analysen aus Rubrik 6 (eigener Speicher
+8. **Chat über die Person:** In der Galerie unter den Bildern auf "💬 Für Chat" klicken (wird zu "✅ Im Chat", nochmal
+   klicken nimmt es heraus; höchstens 24); nur diese Bilder verwendet der Chat. Screenshots: unter 3 den 📸-Ordner anhaken. Jedes Bild wird einmal analysiert, unabhängig von den Analysen aus Rubrik 6 (eigener Speicher
    `chats/analysen.json`, Analyse unter dem Bild bearbeitbar). Danach Nachricht schreiben und "Senden": Analysen und
    der ganze Verlauf gehen jedes Mal mit, das Modell behält also den Zusammenhang. "🤔 Deine Meinung?" fragt den Bot
    nach seiner ehrlichen Meinung zur Person. Optional die Bilder selbst mitsenden. Das Modell spekuliert nicht über

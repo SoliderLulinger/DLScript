@@ -83,7 +83,7 @@ st.set_page_config(page_title=f"TikTok Downloader v{core.VERSION}", layout="wide
 # Nach einem Update im laufenden Betrieb lädt Streamlit nur diese Datei neu, nicht tt_core.py.
 # Dann passen Versionen nicht zusammen -> klare Anweisung statt Fehlermeldung.
 _disk_version = core._read_version() if hasattr(core, "_read_version") else core.VERSION
-if getattr(core, "CORE_API", 0) < 17:
+if getattr(core, "CORE_API", 0) < 18:
     st.error("⚠️ Die Datei **tt_core.py** ist älter als **downloader.py** – das Update wurde nicht vollständig "
              f"eingespielt. Geladen wurde: `{getattr(core, '__file__', '?')}`. Bitte das Programm schließen und "
              "`tt_core.py` aus dem aktuellen Update bzw. Komplettpaket in genau diesen Ordner kopieren "
@@ -343,13 +343,15 @@ def ref_clear():
     st.session_state.p_refs = []
 
 
-def toggle_chat(path: str, key: str):
-    """Haken '💬 Für Chat' unter einem Bild gesetzt/entfernt (Reihenfolge = Reihenfolge der Haken)."""
-    imgs = [p for p in st.session_state.chat_imgs if p != path]
-    if st.session_state.get(key) and len(imgs) < core.CHAT_MAX_IMAGES:
+def toggle_chat(path: str):
+    """Knopf '💬 Für Chat' unter einem Bild: in den Chat nehmen bzw. wieder herausnehmen."""
+    imgs = list(st.session_state.chat_imgs)
+    if path in imgs:
+        imgs.remove(path)
+    elif len(imgs) < core.CHAT_MAX_IMAGES:
         imgs.append(path)
-    elif st.session_state.get(key):
-        st.session_state.chat_msg = f"Höchstens {core.CHAT_MAX_IMAGES} Bilder im Chat."
+    else:
+        _toast(f"Höchstens {core.CHAT_MAX_IMAGES} Bilder im Chat.", "⚠️")
     st.session_state.chat_imgs = imgs
 
 
@@ -412,10 +414,11 @@ class Gallery:
                 st.checkbox("🎬 Für Prompt", key=_pk, on_change=toggle_ref, args=(path, _pk),
                             help="Als Referenz für '6 · H3-Prompt' verwenden (Reihenfolge = Reihenfolge der Haken).")
                 if core.media_kind(path) == "image":
-                    _ck = f"pchat::{path}"
-                    st.session_state[_ck] = path in st.session_state.chat_imgs
-                    st.checkbox("💬 Für Chat", key=_ck, on_change=toggle_chat, args=(path, _ck),
-                                help="Nur die hier angehakten Bilder verwendet '8 · Chat über die Person'.")
+                    _on = path in st.session_state.chat_imgs
+                    st.button("✅ Im Chat" if _on else "💬 Für Chat", key=f"pchat::{path}", on_click=toggle_chat,
+                              args=(path,), type="primary" if _on else "secondary", use_container_width=True,
+                              help="Nur diese Bilder verwendet '8 · Chat über die Person'. Nochmal klicken nimmt "
+                                   "das Bild wieder heraus.")
             name = Path(path).name
             st.caption(name if len(name) <= 38 else name[:35] + "…")
         self.count += 1
@@ -559,7 +562,7 @@ def redo_cb(idx: int):
 
 def folder_tree(root: Path, with_pics: bool = False) -> list[tuple[Path, int]]:
     """Ordner unterhalb von root als Liste (Ordner, Tiefe); Tool-Ordner werden ausgeblendet.
-    'pics'-Ordner nur mit with_pics (als eigener, anhakbarer Ordner)."""
+    'pics'- und Screenshot-Ordner nur mit with_pics (als eigene, anhakbare Ordner)."""
     hidden = {core.PICS_DIRNAME} if not with_pics else set()
     out: list[tuple[Path, int]] = []
 
@@ -567,7 +570,8 @@ def folder_tree(root: Path, with_pics: bool = False) -> list[tuple[Path, int]]:
         out.append((folder, depth))
         try:
             subs = sorted(p for p in folder.iterdir() if p.is_dir() and p.name not in hidden
-                          and not core.is_hidden_dir(p.name) and not p.name.startswith("."))
+                          and not core.is_hidden_dir(p.name) and not p.name.startswith(".")
+                          and (with_pics or not core.is_shots_dir(p.name)))
         except OSError:
             subs = []
         for sub in subs:
@@ -864,7 +868,9 @@ with col_left:
                 for folder, depth in tree:
                     n = len(core.list_media(folder, False))
                     name = folder.name if depth else f"{folder.name} (Hauptordner)"
-                    text = f"{'🖼' if folder.name == core.PICS_DIRNAME else '📁'} {name} · {n} Dateien"
+                    _icon = ("🖼" if folder.name == core.PICS_DIRNAME else
+                             "📸" if core.is_shots_dir(folder.name) else "📁")
+                    text = f"{_icon} {name} · {n} Dateien"
                     if depth:
                         _, cell = st.columns([depth, 12])
                         with cell:
@@ -1241,7 +1247,7 @@ with col_left:
 
     # ---- 8 Chat über die Person ------------------------------------------
     with st.expander("8 · Chat über die Person", expanded=False):
-        st.caption("Das Modell aus Rubrik 5 analysiert die mit '💬 Für Chat' angehakten Bilder einmal (eigene "
+        st.caption("Das Modell aus Rubrik 5 analysiert die mit '💬 Für Chat' gewählten Bilder einmal (eigene "
                    "Analyse, unabhängig von Rubrik 6) und behält sie für das ganze Gespräch. Danach kannst du dich "
                    "mit ihm über die Person unterhalten und nach seiner Meinung fragen. Das Modell muss Bilder "
                    "verstehen können.")
@@ -1250,8 +1256,8 @@ with col_left:
         if _cm:
             st.info(_cm)
         if not st.session_state.chat_imgs:
-            st.caption("Lade Medien unter '3 · Medien laden' und setze in der Galerie unter den Bildern den Haken "
-                       "'💬 Für Chat'. Nur diese Bilder verwendet der Chat.")
+            st.caption("Lade Medien unter '3 · Medien laden' (Screenshots: 📸-Ordner anhaken) und klicke in der "
+                       "Galerie unter den Bildern auf '💬 Für Chat'. Nur diese Bilder verwendet der Chat.")
         _ci = [p for p in st.session_state.chat_imgs if Path(p).is_file()]
         st.session_state.chat_imgs = _ci
         st.markdown(f"**Bilder im Chat** ({len(_ci)})")
