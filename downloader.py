@@ -5,6 +5,7 @@ Die gesamte Logik steckt in tt_core.py (liegt im selben Ordner).
 
 Aufbau (alle Rubriken sind einklappbar):
   Links:  1 Download · 2 TikTok-Cookies · 3 Medien laden · 4 Download-Verlauf · 5 KI-Server & Screenshots · 6 H3-Prompt
+          7 Metadaten · 8 Chat über die Person
   Rechts: Galerie der Videos und Bilder mit eigenen Markierungen (👍 👎 ⭐)
 
 Start:  python -m streamlit run downloader.py   (oder start_downloader.bat / .sh)
@@ -82,7 +83,7 @@ st.set_page_config(page_title=f"TikTok Downloader v{core.VERSION}", layout="wide
 # Nach einem Update im laufenden Betrieb lädt Streamlit nur diese Datei neu, nicht tt_core.py.
 # Dann passen Versionen nicht zusammen -> klare Anweisung statt Fehlermeldung.
 _disk_version = core._read_version() if hasattr(core, "_read_version") else core.VERSION
-if getattr(core, "CORE_API", 0) < 16:
+if getattr(core, "CORE_API", 0) < 17:
     st.error("⚠️ Die Datei **tt_core.py** ist älter als **downloader.py** – das Update wurde nicht vollständig "
              f"eingespielt. Geladen wurde: `{getattr(core, '__file__', '?')}`. Bitte das Programm schließen und "
              "`tt_core.py` aus dem aktuellen Update bzw. Komplettpaket in genau diesen Ordner kopieren "
@@ -342,6 +343,38 @@ def ref_clear():
     st.session_state.p_refs = []
 
 
+def chat_take_cb(pick: str, mode: str):
+    """Markierte Bilder (⭐ / 👍) aus dem angezeigten oder ganzen geladenen Material in den Chat übernehmen."""
+    shown = st.session_state.get("media_shown")
+    src = st.session_state.media_list if (mode == "all" or shown is None) else shown
+    new = core.chat_pick_images(src, pick)
+    imgs = list(dict.fromkeys(list(st.session_state.chat_imgs) + new))[:core.CHAT_MAX_IMAGES]
+    st.session_state.chat_imgs = imgs
+    st.session_state.chat_msg = (f"{len(new)} markierte Bilder gefunden, {len(imgs)} im Chat"
+                                 + (f" (höchstens {core.CHAT_MAX_IMAGES})." if len(new) > len(imgs) else "."))
+
+
+def chat_remove_cb(path: str):
+    st.session_state.chat_imgs = [p for p in st.session_state.chat_imgs if p != path]
+
+
+def chat_reset_cb(images: bool):
+    """Neues Gespräch (Verlauf leeren); mit images=True auch die Bilder entfernen."""
+    st.session_state.chat_hist = []
+    st.session_state.chat_err = ""
+    st.session_state.pop("chat_id", None)
+    if images:
+        st.session_state.chat_imgs = []
+
+
+def chat_ana_edit(path: str, model: str, key: str):
+    core.set_analysis(path, core.CHAT_ROLE, model, st.session_state.get(key, ""))
+
+
+def _chat_ana_key(path: str, model: str) -> str:
+    return f"cana::{path}::{model}"
+
+
 def ai_test_cb(backend: str, host: str, key: str):
     ok, msg, names = core.ai_test_connection(backend, host, key)
     st.session_state.ai_models = names
@@ -406,6 +439,9 @@ st.session_state.setdefault("shot_sel", [])         # für Screenshots angehakte
 st.session_state.setdefault("ai_models", [])        # Ergebnis des letzten Verbindungstests
 st.session_state.setdefault("h3_err", "")
 st.session_state.setdefault("p_refs", [])           # Referenzen für den H3-Prompt: {"path", "kind"} in Reihenfolge
+st.session_state.setdefault("chat_imgs", [])        # Bilder für den Chat (Rubrik 8), in Reihenfolge
+st.session_state.setdefault("chat_hist", [])        # Gesprächsverlauf: {"role": "user"|"assistant", "content"}
+st.session_state.setdefault("chat_err", "")
 
 
 def refresh_media():
@@ -574,7 +610,7 @@ st.markdown(
     f"<div class='tt-head'><span class='tt-title'>TikTok Downloader</span>"
     f"<span class='tt-ver'>Version {core.VERSION}</span></div>"
     "<div class='tt-flow'><span>1 Quelle laden</span><span>3 Medien laden</span>"
-    "<span>👍 👎 ⭐ markieren</span><span>4 Verlauf</span><span>5 Screenshots</span><span>6 H3-Prompt</span></div>",
+    "<span>👍 👎 ⭐ markieren</span><span>4 Verlauf</span><span>5 Screenshots</span><span>6 H3-Prompt</span><span>8 Chat</span></div>",
     unsafe_allow_html=True)
 _s1, _s2, _ = st.columns([1, 1, 1])
 with _s1:
@@ -1198,6 +1234,115 @@ with col_left:
                                     use_container_width=True, key="meta_csv")
                 _d2.download_button("⬇ Alles (.json)", json.dumps(_hits, ensure_ascii=False, indent=1),
                                     "metadaten.json", use_container_width=True, key="meta_json")
+
+    # ---- 8 Chat über die Person ------------------------------------------
+    with st.expander("8 · Chat über die Person", expanded=False):
+        st.caption("Das Modell aus Rubrik 5 analysiert die von dir markierten Bilder (⭐ / 👍) einmal und behält "
+                   "die Analysen für das ganze Gespräch. Danach kannst du dich mit ihm über die Person auf den "
+                   "Bildern unterhalten (Aussehen, Outfits, Posen, Vergleiche, Ideen). Das Modell muss Bilder "
+                   "verstehen können.")
+        _ai8 = {"backend": ai_backend, "host": ai_host, "key": ai_key, "model": ai_model, "ctx": int(h3_ctx)}
+        _cm = st.session_state.pop("chat_msg", None)
+        if _cm:
+            st.info(_cm)
+        if not st.session_state.media_list:
+            st.caption("Lade zuerst Medien unter '3 · Medien laden' und markiere Bilder mit ⭐ oder 👍.")
+        else:
+            _q1, _q2 = st.columns([2, 3])
+            _pick = _q1.selectbox("Markierung", list(core.CHAT_PICKS), index=2, key="chat_pick")
+            _q2.caption("Übernehmen aus …")
+            _t1, _t2 = _q2.columns(2)
+            _t1.button("angezeigten", on_click=chat_take_cb, args=(_pick, "shown"), key="chat_take_shown",
+                       use_container_width=True, help="Nur Bilder, die rechts (nach den Filtern) angezeigt werden – "
+                       "so wählst du z. B. nur eine Person.")
+            _t2.button("allen geladenen", on_click=chat_take_cb, args=(_pick, "all"), key="chat_take_all",
+                       use_container_width=True)
+        _ci = [p for p in st.session_state.chat_imgs if Path(p).is_file()]
+        st.session_state.chat_imgs = _ci
+        st.markdown(f"**Bilder im Chat** ({len(_ci)})")
+        _ana8 = {}
+        for _i, _p in enumerate(_ci, start=1):
+            _ak = _chat_ana_key(_p, ai_model)
+            st.session_state.setdefault(_ak, core.get_analysis(_p, core.CHAT_ROLE, ai_model))
+            _ana8[_p] = st.session_state.get(_ak, "")
+        if _ci:
+            with st.container(height=300, border=True):
+                for _i, _p in enumerate(_ci, start=1):
+                    _c1, _c2 = st.columns([1, 3])
+                    with _c1:
+                        st.image(_p, use_container_width=True)
+                        st.button("✕", key=f"chat_rm::{_p}", on_click=chat_remove_cb, args=(_p,),
+                                  use_container_width=True, help="Aus dem Chat nehmen")
+                    with _c2:
+                        _ak = _chat_ana_key(_p, ai_model)
+                        st.text_area(f"Bild {_i} · {Path(_p).name}", key=_ak, height=110, on_change=chat_ana_edit,
+                                     args=(_p, ai_model, _ak),
+                                     placeholder="Noch nicht analysiert – passiert automatisch bei der ersten "
+                                                 "Nachricht oder mit '🔍 Bilder analysieren'. Hier änderbar.")
+        _n_missing = sum(1 for _p in _ci if not _ana8[_p].strip())
+        _e1, _e2 = st.columns(2)
+        chat_ana = _e1.button(f"🔍 Bilder analysieren ({_n_missing} offen)", use_container_width=True,
+                              key="chat_ana", disabled=not _ci)
+        chat_reana = _e2.checkbox("Analysen neu erstellen", value=False, key="chat_reana")
+        chat_imgs_send = st.checkbox("Bilder zusätzlich mitsenden", value=bool(SAVED.get("chat_send_imgs", False)),
+                                     key="chat_send_imgs",
+                                     help="Schickt die Bilder bei jeder Frage mit (genauer, aber langsamer und bei "
+                                          "OpenRouter teurer). Aus: das Modell kennt die Bilder nur über die Analysen.")
+        persist(chat_send_imgs=chat_imgs_send)
+
+        st.markdown("**Gespräch**")
+        _hist = st.session_state.chat_hist
+        with st.container(height=420, border=True):
+            if not _hist:
+                st.caption("Noch keine Nachrichten. Beispiel: 'Beschreib mir die Person.' · 'Welches Outfit wirkt "
+                           "am besten?' · 'Was unterscheidet Bild 2 und Bild 5?'")
+            for _m in _hist:
+                with st.chat_message("user" if _m["role"] == "user" else "assistant"):
+                    st.markdown(_m["content"])
+        with st.form("chat_form", clear_on_submit=True, border=False):
+            _txt = st.text_area("Nachricht", key="chat_in", height=90, label_visibility="collapsed",
+                                placeholder="Schreib etwas über die Person …")
+            chat_send = st.form_submit_button("💬 Senden", type="primary", use_container_width=True,
+                                              disabled=not _ci)
+        if (chat_send and _txt.strip()) or chat_ana:
+            _bar8 = st.progress(0.0)
+            st.session_state.chat_err = ""
+            try:
+                _todo = [p for p in _ci if chat_reana or not _ana8[p].strip()]
+                for _n, _p in enumerate(_todo):
+                    core.set_progress(_bar8, _n / len(_todo), f"Analysiere {_n + 1}/{len(_todo)}: {Path(_p).name}")
+                    _ana8[_p], _ = core.chat_analyze(_p, _ai8, force=chat_reana)
+                    st.session_state.pop(_chat_ana_key(_p, ai_model), None)
+                if chat_send and _txt.strip():
+                    core.set_progress(_bar8, 0.95, "Warte auf Antwort …")
+                    _hist.append({"role": "user", "content": _txt.strip()})
+                    try:
+                        _hist.append({"role": "assistant", "content": core.chat_reply(
+                            _ci, _ana8, _hist, _ai8, send_images=chat_imgs_send)})
+                    except RuntimeError:
+                        _hist.pop()  # Frage nicht verlieren: zurück ins Eingabefeld
+                        st.session_state.chat_retry = _txt.strip()
+                        raise
+                    st.session_state.chat_hist = _hist
+                    _cid = st.session_state.setdefault("chat_id", core.datetime.now().strftime("%Y-%m-%d_%H-%M-%S"))
+                    core.save_chat(_cid, _ci, _ana8, _hist)
+            except RuntimeError as e:
+                st.session_state.chat_err = str(e)
+            st.rerun()
+        if st.session_state.get("chat_retry"):
+            st.caption("Nicht gesendet: " + st.session_state.pop("chat_retry"))
+        if st.session_state.chat_err:
+            st.error(st.session_state.chat_err)
+        _f1, _f2, _f3 = st.columns(3)
+        _f1.button("🆕 Neues Gespräch", on_click=chat_reset_cb, args=(False,), key="chat_new",
+                   use_container_width=True, help="Verlauf leeren, Bilder und Analysen bleiben.")
+        _f2.button("🧹 Alles leeren", on_click=chat_reset_cb, args=(True,), key="chat_clear",
+                   use_container_width=True)
+        _f3.download_button("⬇ Gespräch (.txt)", core.chat_transcript(_ci, _ana8, _hist), key="chat_dl",
+                            file_name=f"chat_{st.session_state.get('chat_id', 'neu')}.txt",
+                            use_container_width=True, disabled=not _hist)
+        if st.session_state.get("chat_id"):
+            st.caption(f"Gespeichert: {rel(core.CHAT_DIR / ('chat_' + st.session_state.chat_id + '.txt'))}")
 
 # Meldung zum Laden von Material (das Laden selbst passiert im Callback load_cb)
 _lm = st.session_state.pop("load_msg", None)

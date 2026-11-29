@@ -1,4 +1,4 @@
-# TikTok Downloader (Version 1.3-beta)
+# TikTok Downloader (Version 1.5-beta)
 
 Lädt Videos von TikTok-Accounts (yt-dlp) sowie Alben und Suchen von Cyberdrop, Turbo, Bunkr
 und Gelbooru (gallery-dl) herunter, zeigt sie in einer Galerie und lässt dich sie selbst mit
@@ -8,6 +8,8 @@ und Gelbooru (gallery-dl) herunter, zeigt sie in einer Galerie und lässt dich s
 Rubrik 5 extrahiert außerdem Screenshots aus Videos. Rubrik 6 schickt die von dir gewählten Bilder und Videos an dieses
 Modell, lässt sie zuerst analysieren und daraus samt Idee einen MiniMax-H3-Prompt (I2V oder Ref2Video) schreiben. Sonst wird nichts
 gesendet.
+Rubrik 8 analysiert die von dir mit ⭐ / 👍 markierten Bilder und lässt dich danach mit dem Modell über die Person
+auf den Bildern chatten; die Analysen bleiben für das ganze Gespräch im Kontext.
 
 ## Schnellstart
 
@@ -32,6 +34,7 @@ tiktok-tool/
 ├── start_downloader.bat   Starter (Windows)   ·   start_downloader.sh (macOS/Linux)
 ├── update.py / update.bat Einspielen von Updates (siehe unten)
 ├── h3_prompts/            Erstellte H3-Prompts (Rubrik 6), wird nie überschrieben
+├── chats/                 Gespräche aus Rubrik 8 (chat_<datum>.txt)
 ├── settings.json          Wird automatisch angelegt (Zielordner, Spaltenbreite, Cookies …)
 ├── .streamlit/config.toml Dunkles Design
 ├── venv/                  Wird automatisch angelegt (NICHT kopieren)
@@ -76,6 +79,12 @@ der App ändern. Das Tool legt keine Protokoll- oder Log-Dateien an.
    alle Tags, aufgeteilt in Künstler, Charakter, Copyright/Serie, Allgemein und Meta, dazu Rating, Quelle und Link.
    Tags je Kategorie mit Anzahl, Filter nach Tags (alle / mindestens einer), Treffer in der Galerie zeigen, Tabelle als
    CSV oder alles als JSON herunterladen. "Fehlende Kategorien ergänzen" holt die Kategorien für ältere Dateien nach.
+8. **Chat über die Person:** Markierung wählen (⭐, 👍 oder beides) und die markierten Bilder aus den angezeigten
+   (z. B. nach Ordner gefiltert) oder allen geladenen übernehmen (höchstens 24). Jedes Bild wird einmal analysiert
+   (Analyse unter dem Bild, bearbeitbar, gespeichert). Danach Nachricht schreiben und "Senden": Analysen und der
+   ganze Verlauf gehen jedes Mal mit, das Modell behält also den Zusammenhang. Optional die Bilder selbst mitsenden.
+   Das Modell spekuliert nicht über Identität, Wohnort oder andere private Daten. Gespräch wird in `chats/`
+   gespeichert und lässt sich als .txt herunterladen; "Neues Gespräch" leert den Verlauf.
 
 Die Regler "Breite der linken Spalte" und "Höhe der Galerie" werden gespeichert. Videos laden und
 spielen nur, solange sie im sichtbaren Bereich sind.

@@ -8,4 +8,5 @@ update/applied/
 update/*.zip
 *.pyc
 h3_prompts/
+chats/
 gb_seen.json

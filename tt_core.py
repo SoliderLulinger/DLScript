@@ -48,7 +48,7 @@ def _read_version() -> str:
 
 
 VERSION = _read_version()  # steht in der Datei version.txt im Programmordner
-CORE_API = 16  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
+CORE_API = 17  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
 def _say(msg: str) -> None:
     """Konsolenausgabe, die auch bei exotischer Windows-Codepage nie abstürzt."""
     try:
@@ -1974,21 +1974,32 @@ def ai_chat(backend: str, host: str, api_key: str, model: str, system: str, text
     """Eine Anfrage mit Text, Bildern und (nur OpenAI-Format, z. B. OpenRouter) ganzen Videos an Ollama,
     LM Studio, OpenRouter oder einen OpenAI-kompatiblen Dienst. Rückgabe: die Antwort als Text.
     Fehler kommen als RuntimeError mit verständlicher Meldung."""
+    return ai_chat_messages(backend, host, api_key, model, system,
+                            [{"role": "user", "text": text, "images": images or [], "videos": videos or []}],
+                            max_tokens=max_tokens, ctx_tokens=ctx_tokens, timeout=timeout)
+
+
+def ai_chat_messages(backend: str, host: str, api_key: str, model: str, system: str, messages: list,
+                     max_tokens: int = 3000, ctx_tokens: int = 16384, timeout: int = 900,
+                     temperature: float = 0.6) -> str:
+    """Wie ai_chat, aber mit ganzem Gesprächsverlauf. messages: [{"role": "user"|"assistant", "text": …,
+    "images": [Pfade] (optional), "videos": [Pfade] (optional, nur OpenAI-Format)}]."""
     import base64
     host = (host or "").strip().rstrip("/")
     if not host or not (model or "").strip():
         raise RuntimeError("Bitte in Rubrik 5 Adresse und Modell festlegen (Verbindung testen).")
-    imgs = [_img_b64(p) for p in (images or [])]
     if backend == "Ollama (lokal)":
-        if videos:
-            raise RuntimeError("Ollama nimmt keine ganzen Videos an.")
         url = host + "/api/chat"
-        user = {"role": "user", "content": text}
-        if imgs:
-            user["images"] = imgs
-        body = {"model": model, "stream": False,
-                "messages": [{"role": "system", "content": system}, user],
-                "options": {"num_ctx": int(ctx_tokens), "num_predict": int(max_tokens), "temperature": 0.6}}
+        msgs = [{"role": "system", "content": system}]
+        for m in messages:
+            if m.get("videos"):
+                raise RuntimeError("Ollama nimmt keine ganzen Videos an.")
+            x = {"role": m.get("role", "user"), "content": m.get("text", "")}
+            if m.get("images"):
+                x["images"] = [_img_b64(p) for p in m["images"]]
+            msgs.append(x)
+        body = {"model": model, "stream": False, "messages": msgs,
+                "options": {"num_ctx": int(ctx_tokens), "num_predict": int(max_tokens), "temperature": temperature}}
         headers = {}
     else:
         if backend == "LM Studio (lokal)":
@@ -1998,14 +2009,20 @@ def ai_chat(backend: str, host: str, api_key: str, model: str, system: str, text
                 raise RuntimeError("Bitte in Rubrik 5 einen API-Key eintragen.")
             url = host + "/chat/completions"
         headers = _ai_headers(backend, api_key)
-        content = [{"type": "text", "text": text}] + [
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b}"}} for b in imgs]
-        for v in videos or []:
-            mime = VIDEO_MIME.get(Path(v).suffix.lower(), "video/mp4")
-            b = base64.b64encode(Path(v).read_bytes()).decode("ascii")
-            content.append({"type": "video_url", "video_url": {"url": f"data:{mime};base64,{b}"}})
-        body = {"model": model, "max_tokens": int(max_tokens), "temperature": 0.6,
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]}
+        msgs = [{"role": "system", "content": system}]
+        for m in messages:
+            if m.get("role") == "assistant" or not (m.get("images") or m.get("videos")):
+                msgs.append({"role": m.get("role", "user"), "content": m.get("text", "")})
+                continue
+            content = [{"type": "text", "text": m.get("text", "")}] + [
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_img_b64(p)}"}}
+                for p in m.get("images") or []]
+            for v in m.get("videos") or []:
+                mime = VIDEO_MIME.get(Path(v).suffix.lower(), "video/mp4")
+                b = base64.b64encode(Path(v).read_bytes()).decode("ascii")
+                content.append({"type": "video_url", "video_url": {"url": f"data:{mime};base64,{b}"}})
+            msgs.append({"role": "user", "content": content})
+        body = {"model": model, "max_tokens": int(max_tokens), "temperature": temperature, "messages": msgs}
     try:
         r = requests.post(url, json=body, headers=headers, timeout=timeout)
     except requests.RequestException as e:
@@ -2346,3 +2363,114 @@ def save_h3_prompt(mode: str, idea: str, result: dict) -> Path:
         + "\n\n".join(f"{Path(a['path']).name} ({a['how']}):\n{a['text']}" for a in result.get("analyses", []))
         + "\n", encoding="utf-8")
     return f
+
+
+# ==========================================================================
+# 8. Chat über die Person (markierte Bilder analysieren, danach darüber schreiben)
+# ==========================================================================
+CHAT_DIR = BASE_DIR / "chats"
+CHAT_ROLE = "Chat (Person)"  # Schlüssel der Analyse im Analyse-Speicher (h3_prompts/analysen.json)
+CHAT_MAX_IMAGES = 24
+CHAT_PICKS = {"⭐ Favoriten": ("fav",), "👍 Gut": ("up",), "⭐ oder 👍": ("fav", "up")}
+
+CHAT_ANALYSIS_SYSTEM = """You are a careful visual analyst. Describe the person (or people) in this image so that
+someone can later talk about their look without seeing the image.
+Describe ONLY what is actually visible. Write in German, plain text, no markdown, at most about 150 words.
+Cover: apparent age range, hair (color, length, style), face and expression, build, clothing and accessories with
+colors and materials, pose and body language, setting and lighting, overall style and image quality.
+Never guess the person's name, identity, home, workplace or other private details, and never try to recognise
+who they are. If the image contains nudity or sexual content, mention that in one neutral sentence without
+describing it in detail."""
+
+CHAT_SYSTEM = """Du bist ein Gesprächspartner, der sich mit dem Nutzer über die Person auf seinen Bildern
+unterhält. Grundlage sind die Bildanalysen unten (eine je Bild, nummeriert); sie sind dein Wissen über die Person
+und gelten für das ganze Gespräch. Antworte auf Deutsch, natürlich und konkret, und nenne bei Bedarf die
+Bildnummer (z. B. "auf Bild 3").
+Regeln:
+- Halte dich an das, was in den Analysen (und ggf. den mitgeschickten Bildern) steht. Steht etwas nicht darin,
+  sag das, statt zu raten.
+- Versuche nie, die Person zu identifizieren, und spekuliere nicht über Namen, Wohnort, Arbeitsplatz, Kontakte
+  oder andere private Daten.
+- Keine sexualisierten Beschreibungen oder Geschichten über die Person.
+- Gut geeignet bist du für: Aussehen, Styling, Outfits, Frisur, Posen, Bildwirkung, Vergleiche zwischen den
+  Bildern, Ideen für Fotos/Videos und Prompt-Texte.
+
+BILDANALYSEN:
+{analyses}"""
+
+
+def chat_pick_images(paths, pick: str) -> list[str]:
+    """Bilder (keine Videos) aus der Liste, die du passend markiert hast (⭐ und/oder 👍)."""
+    want = CHAT_PICKS.get(pick, ("fav", "up"))
+    cache: dict = {}
+    out = []
+    for p in paths:
+        if media_kind(p) != "image":
+            continue
+        lab = find_label(p, cache) or {}
+        if ("fav" in want and lab.get("fav")) or ("up" in want and lab.get("manual") == "up"):
+            out.append(str(p))
+    return out
+
+
+def chat_analyze(path, ai: dict, force: bool = False) -> tuple[str, str]:
+    """Analysiert ein Bild für den Chat (gespeichert, wird wiederverwendet). Rückgabe: (Text, Art)."""
+    model = ai.get("model", "")
+    if not force:
+        old = get_analysis(path, CHAT_ROLE, model)
+        if old:
+            return old, "gespeichert"
+    text = ai_chat(ai.get("backend", ""), ai.get("host", ""), ai.get("key", ""), model, CHAT_ANALYSIS_SYSTEM,
+                   "Analysiere dieses Bild.", [path], max_tokens=700, ctx_tokens=int(ai.get("ctx", 16384)))
+    text = _clean_answer(text)
+    if not text:
+        raise RuntimeError(f"{Path(path).name}: das Modell hat keine Analyse geliefert.")
+    set_analysis(path, CHAT_ROLE, model, text, "Chat")
+    return text, "Bild"
+
+
+def chat_system(images: list, analyses: dict) -> str:
+    lines = [f"Bild {i} ({Path(p).name}): {(analyses.get(p) or '(noch nicht analysiert)').strip()}"
+             for i, p in enumerate(images, start=1)]
+    return CHAT_SYSTEM.format(analyses="\n\n".join(lines) or "(keine)")
+
+
+def chat_reply(images: list, analyses: dict, history: list, ai: dict, send_images: bool = False) -> str:
+    """Antwort auf die letzte Nachricht in history ([{"role", "content"}]). Der ganze Verlauf und alle
+    Analysen gehen jedes Mal mit, damit das Modell den Zusammenhang behält. send_images: die Bilder
+    zusätzlich mit der ersten Nachricht schicken (teurer, aber genauer)."""
+    msgs = []
+    for i, m in enumerate(history):
+        x = {"role": m["role"], "text": m["content"]}
+        if send_images and i == 0 and m["role"] == "user":
+            x["images"] = list(images)
+        msgs.append(x)
+    out = ai_chat_messages(ai.get("backend", ""), ai.get("host", ""), ai.get("key", ""), ai.get("model", ""),
+                           chat_system(images, analyses), msgs, max_tokens=1500,
+                           ctx_tokens=int(ai.get("ctx", 16384)), temperature=0.7)
+    out = _clean_answer(out)
+    if not out:
+        raise RuntimeError("Das Modell hat keine Antwort geliefert.")
+    return out
+
+
+def chat_transcript(images: list, analyses: dict, history: list) -> str:
+    parts = ["Bilder:"] + [f"  Bild {i}: {rel(p)}" for i, p in enumerate(images, start=1)]
+    parts += ["", "Analysen:"] + [f"  Bild {i}: {(analyses.get(p) or '').strip()}"
+                                  for i, p in enumerate(images, start=1)]
+    parts += ["", "Gespräch:"]
+    for m in history:
+        parts.append(("Du: " if m["role"] == "user" else "KI: ") + m["content"].strip())
+        parts.append("")
+    return "\n".join(parts).rstrip() + "\n"
+
+
+def save_chat(chat_id: str, images: list, analyses: dict, history: list) -> Path | None:
+    """Speichert das Gespräch als chats/chat_<Start>.txt (wird bei jeder Antwort aktualisiert)."""
+    try:
+        CHAT_DIR.mkdir(exist_ok=True)
+        f = CHAT_DIR / f"chat_{chat_id}.txt"
+        f.write_text(chat_transcript(images, analyses, history), encoding="utf-8")
+        return f
+    except OSError:
+        return None
