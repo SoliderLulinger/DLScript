@@ -1,15 +1,26 @@
-# TikTok Downloader (Version 1.5.2-beta)
+# TikTok Downloader (Version 1.6-beta)
 
 Lädt Videos von TikTok-Accounts (yt-dlp) sowie Alben und Suchen von Cyberdrop, Turbo, Bunkr
 und Gelbooru (gallery-dl) herunter, zeigt sie in einer Galerie und lässt dich sie selbst mit
 👍 (gut), 👎 (schlecht) und ⭐ (Favorit) markieren, filtern und sortieren.
 
-**KI:** In Rubrik 5 lässt sich ein KI-Server (Ollama, LM Studio, OpenRouter oder anderer API-Key) einbinden und testen;
-Rubrik 5 extrahiert außerdem Screenshots aus Videos. Rubrik 6 schickt die von dir gewählten Bilder und Videos an dieses
-Modell, lässt sie zuerst analysieren und daraus samt Idee einen MiniMax-H3-Prompt (I2V oder Ref2Video) schreiben. Sonst wird nichts
+**KI:** Unter "🤖 KI" lässt sich ein KI-Server (Ollama, LM Studio, OpenRouter oder anderer API-Key) einbinden und
+testen. Der H3-Prompt schickt die von dir gewählten Bilder und Videos an dieses Modell, lässt sie zuerst analysieren und
+schreibt daraus samt Idee einen MiniMax-H3-Prompt (I2V oder Ref2Video). Im Reiter "💬 Chat" (rechts neben der Galerie)
+unterhältst du dich mit dem Modell über die Person auf den mit "💬 Für Chat" gewählten Bildern. Sonst wird nichts
 gesendet.
-Rubrik 8 analysiert die mit "💬 Für Chat" angehakten Bilder und lässt dich danach mit dem Modell über die Person auf
-den Bildern chatten und nach seiner Meinung fragen; die Analysen bleiben für das ganze Gespräch im Kontext.
+
+## Aufbau der Oberfläche
+
+```
+Links (Reiter)                                  Rechts (Reiter)
+⬇ Download  Quelle, Felder, Zielordner,         🖼 Galerie  geladene Medien, Seiten zu je 50,
+            TikTok-Cookies, Gelbooru-Preload,               👍 👎 ⭐, Filter & Sortierung
+            Download-Verlauf                    💬 Chat     Gespräch über die Person
+🗂 Medien   Medien laden, Screenshots, Metadaten
+🤖 KI       KI-Server & Modell, H3-Prompt
+```
+"⚙ Ansicht" oben rechts: Breite der linken Spalte und Höhe von Galerie/Chat (wird gespeichert).
 
 ## Schnellstart
 
@@ -33,8 +44,8 @@ tiktok-tool/
 ├── requirements.txt       Benötigte Pakete
 ├── start_downloader.bat   Starter (Windows)   ·   start_downloader.sh (macOS/Linux)
 ├── update.py / update.bat Einspielen von Updates (siehe unten)
-├── h3_prompts/            Erstellte H3-Prompts (Rubrik 6), wird nie überschrieben
-├── chats/                 Gespräche (chat_<datum>.txt) und Bildanalysen (analysen.json) aus Rubrik 8
+├── h3_prompts/            Erstellte H3-Prompts, wird nie überschrieben
+├── chats/                 Gespräche (chat_<datum>.txt) und Bildanalysen (analysen.json) aus dem Chat
 ├── settings.json          Wird automatisch angelegt (Zielordner, Spaltenbreite, Cookies …)
 ├── .streamlit/config.toml Dunkles Design
 ├── venv/                  Wird automatisch angelegt (NICHT kopieren)
@@ -42,7 +53,7 @@ tiktok-tool/
     └── <username>/
         ├── <username>_<datum>_<id>.mp4
         ├── <username>_beschreibung.txt, <username>_profilbild.jpg
-        ├── <username>_Screenshots/    Screenshots aus Rubrik 5 (<Videoname>_01.jpg …)
+        ├── <username>_Screenshots/    Screenshots (<Videoname>_01.jpg …)
         └── markierungen.json      deine 👍 👎 ⭐ (nur wenn du etwas markiert hast)
     └── gelbooru/<suche>/
         ├── <suche>_<id>.jpg|png|mp4 …   Originaldateien, Tags als Stichwörter eingebettet (JPEG/PNG; Videos mit ffmpeg)
@@ -54,41 +65,47 @@ der App ändern. Das Tool legt keine Protokoll- oder Log-Dateien an.
 
 ## Bedienung
 
-1. **Download:** Quelle wählen (TikTok, Cyberdrop/Turbo/Bunkr, Gelbooru), Accounts bzw. Album-Links
-   eintragen, bei den Album-Quellen den Zielordner anhaken, "Download starten". Schon geladene Dateien
-   werden übersprungen. Album-Quellen nur für Material, das du nutzen darfst.
-2. **TikTok-Cookies:** Anmeldung aus dem Browser lesen oder eine `cookies.txt` verwenden.
-3. **Medien laden:** Ordner anhaken und laden (Screenshot-Ordner erscheinen mit 📸 und lassen sich ebenfalls laden). Rechts erscheinen Videos und Bilder mit den Knöpfen
-   👍 👎 ⭐ (nochmal klicken nimmt die Markierung zurück). "Nur markiertes Material laden" zeigt nur,
-   was du markiert hast. Unter "🔎 Filter & Sortierung" filterst du nach Markierung, Typ und
-   Eigenschaft (⭐, 👍, 👎, ohne 👎) und sortierst, z. B. Favoriten zuerst.
-4. **Download-Verlauf:** Liste der Downloads seit dem Start (nur im Arbeitsspeicher). "Nur Neues
-   nachladen" wiederholt einen Download.
+**⬇ Download**
+- Quelle wählen (TikTok, Cyberdrop/Turbo/Bunkr, Gelbooru), Accounts bzw. Album-Links/Suchbegriffe eintragen, bei den
+  Album-Quellen den Zielordner anhaken, "Download starten". Schon geladene Dateien werden übersprungen. Album-Quellen
+  nur für Material, das du nutzen darfst.
+- **TikTok-Anmeldung:** erscheint nur bei TikTok – Cookies aus dem Browser lesen oder eine `cookies.txt` verwenden.
+- **Gelbooru:** Dateien laden zu viert parallel; nach je **200 geladenen Dateien pausiert der Download automatisch
+  30 Sekunden** (Countdown in der Statuszeile, ⏹ Stop greift auch dort). Mit "🔍 Preload" vorab Vorschaubilder
+  ungesehener Posts laden, rechts anhaken und nur diese laden.
+- **Download-Verlauf:** Liste der Downloads seit dem Start (nur im Arbeitsspeicher). "Nur Neues nachladen" wiederholt
+  einen Download.
 
-5. **KI-Server & Screenshots:** Anbindung (Ollama / LM Studio / OpenRouter / API-Key) wählen, Adresse eintragen, "Verbindung
-   testen". Darunter die Anzahl Screenshots n festlegen, in der Galerie unter den Videos "📸 Screenshots" anhaken
-   (oder "Alle angezeigten / Alle geladenen") und "Screenshots extrahieren" klicken. Pro Video entstehen n Bilder
-   in gleichem zeitlichem Abstand (20-s-Video, n=10: alle 2 s) in `<Ordnername>_Screenshots/` im Ordner des Videos,
-   benannt `<Videoname>_01.jpg` …
-6. **H3-Prompt:** Modus wählen (I2V oder Ref2Video), Idee schreiben, Referenzen anhaken ("🎬 Für Prompt" in der
-   Galerie oder Screenshots direkt in Rubrik 6), Reihenfolge und Rolle festlegen, "Prompt erstellen". Zuerst wird jedes Bild und Video analysiert
-   (Analyse unter jeder Referenz, bearbeitbar), dann der Prompt daraus geschrieben. Das Modell
-   muss Bilder verstehen (z. B. Qwen2.5-VL, Gemma 3). Der Prompt wird in `h3_prompts/` gespeichert, dazu die
-   Reihenfolge, in der die Referenzen in DaSiWa geladen werden müssen.
-7. **Metadaten:** Die unter 3 angehakten Ordner (sonst das geladene Material) auslesen: Auflösung, Dauer, Größe,
-   alle Tags, aufgeteilt in Künstler, Charakter, Copyright/Serie, Allgemein und Meta, dazu Rating, Quelle und Link.
-   Tags je Kategorie mit Anzahl, Filter nach Tags (alle / mindestens einer), Treffer in der Galerie zeigen, Tabelle als
-   CSV oder alles als JSON herunterladen. "Fehlende Kategorien ergänzen" holt die Kategorien für ältere Dateien nach.
-8. **Chat über die Person:** In der Galerie unter den Bildern auf "💬 Für Chat" klicken (wird zu "✅ Im Chat", nochmal
-   klicken nimmt es heraus; höchstens 24); nur diese Bilder verwendet der Chat. Screenshots: unter 3 den 📸-Ordner anhaken. Jedes Bild wird einmal analysiert, unabhängig von den Analysen aus Rubrik 6 (eigener Speicher
-   `chats/analysen.json`, Analyse unter dem Bild bearbeitbar). Danach Nachricht schreiben und "Senden": Analysen und
-   der ganze Verlauf gehen jedes Mal mit, das Modell behält also den Zusammenhang. "🤔 Deine Meinung?" fragt den Bot
-   nach seiner ehrlichen Meinung zur Person. Optional die Bilder selbst mitsenden. Das Modell spekuliert nicht über
-   Identität, Wohnort oder andere private Daten. Gespräche werden in `chats/` gespeichert und lassen sich als .txt
-   herunterladen; "Neues Gespräch" leert den Verlauf.
+**🗂 Medien**
+- **Medien laden:** Ordner anhaken und laden (Screenshot-Ordner erscheinen mit 📸). Rechts erscheinen Videos und Bilder
+  **auf Seiten zu je 50** (Blättern oben per Auswahl, unten am Ende der Galerie per Zurück/Weiter) mit den Knöpfen
+  👍 👎 ⭐ (nochmal klicken nimmt die Markierung zurück). "Nur Markiertes laden" zeigt nur, was du markiert hast. Unter
+  "🔎 Filter & Sortierung" filterst du nach Markierung, Typ und Eigenschaft und sortierst, z. B. Favoriten zuerst.
+- **Screenshots aus Videos:** Anzahl n festlegen, in der Galerie unter den Videos "📸 Screenshots" anhaken (oder
+  "Diese Seite / Gefilterte / Alle") und "Screenshots extrahieren". Pro Video entstehen n Bilder in gleichem zeitlichem
+  Abstand (20-s-Video, n=10: alle 2 s) in `<Ordnername>_Screenshots/` im Ordner des Videos.
+- **Metadaten:** Die angehakten Ordner (sonst das geladene Material) auslesen: Auflösung, Dauer, Größe, alle Tags nach
+  Kategorie, Rating, Quelle, Link. Filter nach Tags, Treffer in der Galerie zeigen, CSV/JSON herunterladen.
 
-Die Regler "Breite der linken Spalte" und "Höhe der Galerie" werden gespeichert. Videos laden und
-spielen nur, solange sie im sichtbaren Bereich sind.
+**🤖 KI**
+- **KI-Server & Modell:** Anbindung wählen, Adresse eintragen, "Verbindung testen", Modell und Kontextlänge festlegen
+  (gilt für H3-Prompt und Chat).
+- **H3-Prompt:** Modus (I2V oder Ref2Video), Idee, Referenzen ("🎬 Für Prompt" in der Galerie oder Screenshots direkt
+  dort), Reihenfolge und Rolle festlegen, "Prompt erstellen". Erst wird jedes Bild/Video analysiert (bearbeitbar), dann
+  der Prompt geschrieben und in `h3_prompts/` gespeichert, dazu die Reihenfolge für DaSiWa. Das Modell muss Bilder
+  verstehen (z. B. Qwen2.5-VL, Gemma 3).
+
+**💬 Chat (rechts)**
+- In der Galerie unter den Bildern "💬 Für Chat" klicken (höchstens 24). Jedes Bild wird einmal analysiert (eigener
+  Speicher `chats/analysen.json`, unter "Bilder im Chat & Analysen" bearbeitbar).
+- Der Bot geht auf deine jeweils letzte Nachricht ein und kennt den Verlauf: Die letzten 16 Nachrichten gehen wörtlich
+  mit, ältere werden automatisch zu einem kurzen **Gedächtnis** zusammengefasst (unter dem Gespräch einsehbar). Die
+  Bildanalysen sind Hintergrundwissen – der Bot beschreibt oder bewertet die Bilder nicht ungefragt.
+- "🤔 Deine Meinung?" fragt nach seiner ehrlichen Meinung. Optional die Bilder selbst mitsenden. Das Modell spekuliert
+  nicht über Identität, Wohnort oder andere private Daten. Gespräche werden in `chats/` gespeichert; "Neues Gespräch"
+  leert Verlauf und Gedächtnis.
+
+Videos laden und spielen nur, solange sie im sichtbaren Bereich sind.
 
 ## Aus älteren Versionen
 

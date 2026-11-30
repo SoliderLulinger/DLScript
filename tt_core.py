@@ -7,11 +7,13 @@ Abschnitte:
   3. TikTok-Cookies und Profil
   4. Download-Verlauf (nur Arbeitsspeicher)
   5. Downloads: TikTok (yt-dlp) und Cyberdrop/Turbo/Bunkr/Gelbooru (gallery-dl)
-  6. Rubrik 5: KI-Server (nur Verbindungstest) und Screenshots aus Videos (ffmpeg)
+  6. KI-Server (Verbindungstest, Anfragen) und Screenshots aus Videos (ffmpeg)
+  7. H3-Prompt (I2V / Ref2Video) aus Idee + Referenzen
+  8. Chat über die Person
 
 Alle relativen Pfade gelten relativ zum Ordner, in dem diese Datei liegt.
-Es werden keine Bilder oder Medien an ein Modell oder einen Server gesendet; der Server wird bisher nur
-auf Erreichbarkeit geprüft (Modellliste).
+Bilder/Videos gehen nur an den eingestellten KI-Server, und nur beim H3-Prompt und im Chat für die dort
+gewählten Medien.
 """
 
 from __future__ import annotations
@@ -48,7 +50,7 @@ def _read_version() -> str:
 
 
 VERSION = _read_version()  # steht in der Datei version.txt im Programmordner
-CORE_API = 18  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
+CORE_API = 19  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
 def _say(msg: str) -> None:
     """Konsolenausgabe, die auch bei exotischer Windows-Codepage nie abstürzt."""
     try:
@@ -1001,6 +1003,8 @@ GB_SEEN_MAX = 50000
 GB_WEB_PAGE = 42    # Beiträge pro Webseite (ohne Konto)
 GB_API_PAGE = 100   # Beiträge pro API-Abfrage
 GB_API_MAX_PID = 200  # Gelbooru blättert per pid nur 200 Seiten weit
+GB_PAUSE_EVERY = 200  # nach je 200 neu geladenen Dateien …
+GB_PAUSE_SECS = 30    # … automatisch 30 Sekunden Pause (schont den Server, beugt Sperren vor)
 _gb_seen_lock = _threading.Lock()
 
 
@@ -1199,7 +1203,8 @@ def download_gelbooru(url, key, folder, want_videos, want_images, sleep, limit, 
     lim = int(limit) if limit and int(limit) > 0 else 0
     label_txt = f"gelbooru/{key}"
     how = "API" if gb.api else "ohne Konto"
-    state = {"done": 0, "skipped": 0, "excluded": 0, "lowres": [], "nofile": 0, "errors": 0}
+    state = {"done": 0, "skipped": 0, "excluded": 0, "lowres": [], "nofile": 0, "errors": 0, "wrongtype": 0,
+             "pauses": 0}
 
     def budget_left() -> bool:
         return not lim or state["done"] + state["skipped"] < lim
@@ -1260,50 +1265,83 @@ def download_gelbooru(url, key, folder, want_videos, want_images, sleep, limit, 
     pid, last_id, pages = 0, None, 0
     ex = ThreadPoolExecutor(max_workers=GB_WORKERS)
     only_list = list(dict.fromkeys(str(i) for i in (only_ids or [])))
+    next_pause = [GB_PAUSE_EVERY]  # nach je GB_PAUSE_EVERY neuen Dateien GB_PAUSE_SECS Sekunden warten
+
+    def pause_due() -> bool:
+        return bool(GB_PAUSE_EVERY) and state["done"] >= next_pause[0]
+
+    def do_pause() -> None:
+        """Automatische Pause (schont den Server, beugt Sperren vor). Die Statuszeile zählt herunter;
+        dabei greift auch ⏹ Stop."""
+        for left in range(int(GB_PAUSE_SECS), 0, -1):
+            status.info(f"{label_txt}: {state['done']} Dateien geladen – automatische Pause nach je "
+                        f"{GB_PAUSE_EVERY} Downloads, weiter in {left} s …")
+            time.sleep(1)
+        state["pauses"] += 1
+        next_pause[0] = (state["done"] // GB_PAUSE_EVERY + 1) * GB_PAUSE_EVERY
+
+    def handle(f) -> None:
+        try:
+            kind, post, dest = f.result()
+        except Exception:  # noqa: BLE001
+            state["errors"] += 1
+            return
+        if kind in ("done", "lowres"):
+            state["done"] += 1
+            have.add(str(post["id"]))
+            gallery.add(str(dest))
+            if kind == "lowres":
+                state["lowres"].append(dest.name)
+        elif kind == "skipped":
+            state["skipped"] += 1
+        elif kind == "excluded":
+            state["excluded"] += 1
+        elif kind == "nofile":
+            state["nofile"] += 1
+        elif kind == "ext":
+            state["wrongtype"] += 1
+
+    def run_pool(todo: list, may_submit, after) -> None:
+        """Lädt todo mit GB_WORKERS Threads. may_submit(n_laufend) begrenzt (Limit), after() zeigt den Stand.
+        Ist eine Pause fällig, werden erst die laufenden Downloads fertig, dann wird pausiert."""
+        running: set = set()
+        idx = 0
+        while True:
+            if not running and idx < len(todo) and pause_due() and may_submit(0):
+                do_pause()
+            while (idx < len(todo) and len(running) < GB_WORKERS and not pause_due()
+                   and may_submit(len(running))):
+                running.add(ex.submit(work, todo[idx]))
+                idx += 1
+            if not running:
+                break
+            finished, running = _wait(running, return_when=FIRST_COMPLETED)
+            for f in finished:
+                handle(f)
+            after()
+
     try:
         if only_list:
             # Nur die im Preload angehakten IDs laden (ohne durch Seiten zu blättern, ohne Limit)
             todo = [{"id": i} for i in only_list if i not in have]
             state["skipped"] += len(only_list) - len(todo)
             total = len(todo)
-            running = set()
-            it = iter(todo)
-            while True:
-                while len(running) < GB_WORKERS:
-                    nxt = next(it, None)
-                    if nxt is None:
-                        break
-                    running.add(ex.submit(work, nxt))
-                if not running:
-                    break
-                finished, running = _wait(running, return_when=FIRST_COMPLETED)
-                for f in finished:
-                    try:
-                        kind, post, dest = f.result()
-                    except Exception:  # noqa: BLE001
-                        state["errors"] += 1
-                        continue
-                    if kind in ("done", "lowres"):
-                        state["done"] += 1
-                        have.add(str(post["id"]))
-                        gallery.add(str(dest))
-                        if kind == "lowres":
-                            state["lowres"].append(dest.name)
-                    elif kind == "skipped":
-                        state["skipped"] += 1
-                    elif kind == "excluded":
-                        state["excluded"] += 1
-                    elif kind == "nofile":
-                        state["nofile"] += 1
-                    elif kind == "ext":
-                        state["wrongtype"] = state.get("wrongtype", 0) + 1
+
+            def after_only():
                 set_progress(bar, (state["done"] + state["errors"] + state["nofile"] + state["excluded"]
-                                   + state.get("wrongtype", 0)) / max(1, total),
+                                   + state["wrongtype"]) / max(1, total),
                              f"{state['done']} von {total} Dateien geladen")
                 status.info(f"{label_txt}: {state['done']} von {total} ausgewählten geladen ({how}) …")
+
+            run_pool(todo, lambda _n: True, after_only)
             if state["done"] == 0 and state["errors"] and total:
                 raise RuntimeError(f"Gelbooru: {state['errors']} Dateien konnten nicht geladen werden (Netzwerk?).")
             return state["done"], folder, state
+
+        def after_page():
+            set_progress(bar, (state["done"] / lim) if lim else 0.0, f"{state['done']} Dateien geladen")
+            status.info(f"{label_txt}: {state['done']} geladen, {state['skipped']} schon vorhanden "
+                        f"({how}, Seite {pages}) …")
 
         while budget_left():
             # -- eine Seite Treffer holen --
@@ -1321,56 +1359,24 @@ def download_gelbooru(url, key, folder, want_videos, want_images, sleep, limit, 
             if not posts:
                 break
             pages += 1
-            # -- Dateien parallel laden --
+            # -- Dateien parallel laden (schon vorhandene nicht einmal abrufen) --
             todo = []
             for p in posts:
-                if str(p["id"]) in have:  # liegt schon im Ordner -> nicht einmal die Seite abrufen
+                if str(p["id"]) in have:
                     state["skipped"] += 1
-                    continue
-                todo.append(p)
-            running: set = set()
-            it = iter(todo)
-            while True:
-                while budget_left() and len(running) < GB_WORKERS and (
-                        lim == 0 or state["done"] + state["skipped"] + len(running) < lim):
-                    nxt = next(it, None)
-                    if nxt is None:
-                        break
-                    running.add(ex.submit(work, nxt))
-                if not running:
-                    break
-                finished, running = _wait(running, return_when=FIRST_COMPLETED)
-                for f in finished:
-                    try:
-                        kind, post, dest = f.result()
-                    except Exception:  # noqa: BLE001
-                        state["errors"] += 1
-                        continue
-                    if kind in ("done", "lowres"):
-                        state["done"] += 1
-                        if kind == "lowres":
-                            state["lowres"].append(dest.name)
-                        have.add(str(post["id"]))
-                        gallery.add(str(dest))
-                        set_progress(bar, (state["done"] / lim) if lim else 0.0, f"{state['done']} Dateien geladen")
-                    elif kind == "skipped":
-                        state["skipped"] += 1
-                    elif kind == "excluded":
-                        state["excluded"] += 1
-                    elif kind == "nofile":
-                        state["nofile"] += 1
-                status.info(f"{label_txt}: {state['done']} geladen, {state['skipped']} schon vorhanden "
-                            f"({how}, Seite {pages}) …")
+                else:
+                    todo.append(p)
+            run_pool(todo, lambda n: lim == 0 or state["done"] + state["skipped"] + n < lim, after_page)
             if gb.api:
-                if len(posts) < 100:
+                if len(posts) < GB_API_PAGE:
                     break
                 pid += 1
-                if pid >= 200 or last_id is not None:  # Gelbooru blättert nur 200 Seiten weit
+                if pid >= GB_API_MAX_PID or last_id is not None:  # Gelbooru blättert nur 200 Seiten weit
                     last_id = min(int(p["id"]) for p in posts)
             else:
-                if len(posts) < 42:
+                if len(posts) < GB_WEB_PAGE:
                     break
-                pid += 42
+                pid += GB_WEB_PAGE
             if sleep and budget_left():
                 time.sleep(int(sleep))
     finally:
@@ -1827,7 +1833,7 @@ def extract_screenshots(video, n: int, overwrite: bool = False) -> list[Path]:
 
 
 # ==========================================================================
-# 7. Rubrik 6: MiniMax-H3-Prompt (I2V / Ref2Video) aus Idee + Referenzen
+# 7. MiniMax-H3-Prompt (I2V / Ref2Video) aus Idee + Referenzen
 # ==========================================================================
 # Regeln nach den offiziellen MiniMax-Guides (VIDEO_PROMPT_WRITING_GUIDE_base_en / _ref_en), auf die die
 # DaSiWa-Anleitung docs/minimax_h3_director.md für die Prompt-Syntax verweist.
@@ -1992,7 +1998,7 @@ def ai_chat_messages(backend: str, host: str, api_key: str, model: str, system: 
     import base64
     host = (host or "").strip().rstrip("/")
     if not host or not (model or "").strip():
-        raise RuntimeError("Bitte in Rubrik 5 Adresse und Modell festlegen (Verbindung testen).")
+        raise RuntimeError("Bitte unter '🤖 KI → KI-Server & Modell' Adresse und Modell festlegen (Verbindung testen).")
     if backend == "Ollama (lokal)":
         url = host + "/api/chat"
         msgs = [{"role": "system", "content": system}]
@@ -2011,7 +2017,7 @@ def ai_chat_messages(backend: str, host: str, api_key: str, model: str, system: 
             url = host + ("/chat/completions" if host.endswith("/v1") else "/v1/chat/completions")
         else:
             if not (api_key or "").strip():
-                raise RuntimeError("Bitte in Rubrik 5 einen API-Key eintragen.")
+                raise RuntimeError("Bitte unter '🤖 KI → KI-Server & Modell' einen API-Key eintragen.")
             url = host + "/chat/completions"
         headers = _ai_headers(backend, api_key)
         msgs = [{"role": "system", "content": system}]
@@ -2374,7 +2380,7 @@ def save_h3_prompt(mode: str, idea: str, result: dict) -> Path:
 # 8. Chat über die Person (markierte Bilder analysieren, danach darüber schreiben)
 # ==========================================================================
 CHAT_DIR = BASE_DIR / "chats"
-CHAT_ANALYSIS_CACHE = CHAT_DIR / "analysen.json"  # eigener Speicher, unabhängig von den H3-Analysen (Rubrik 6)
+CHAT_ANALYSIS_CACHE = CHAT_DIR / "analysen.json"  # eigener Speicher, unabhängig von den H3-Analysen
 CHAT_MAX_IMAGES = 24
 CHAT_OPINION_ASK = "Was ist deine ehrliche Meinung zu der Person auf den Bildern? Was gefällt dir, was weniger?"
 
@@ -2387,24 +2393,40 @@ Never guess the person's name, identity, home, workplace or other private detail
 who they are. If the image contains nudity or sexual content, mention that in one neutral sentence without
 describing it in detail."""
 
-CHAT_SYSTEM = """Du bist ein Gesprächspartner, der sich mit dem Nutzer über die Person auf seinen Bildern
-unterhält. Grundlage sind die Bildanalysen unten (eine je Bild, nummeriert); sie sind dein Wissen über die Person
-und gelten für das ganze Gespräch. Antworte auf Deutsch, natürlich und konkret, und nenne bei Bedarf die
-Bildnummer (z. B. "auf Bild 3").
-Regeln:
-- Halte dich an das, was in den Analysen (und ggf. den mitgeschickten Bildern) steht. Steht etwas nicht darin,
-  sag das, statt zu raten.
+CHAT_SYSTEM = """Du bist ein aufmerksamer, lockerer Gesprächspartner. Der Nutzer unterhält sich mit dir über eine
+Person, von der er dir Bilder gegeben hat. Unten stehen kurze Bildanalysen (eine je Bild, nummeriert) – das ist
+dein HINTERGRUNDWISSEN über die Person, kein Thema, das du von dir aus abarbeiten sollst.
+
+So führst du das Gespräch:
+- Antworte immer auf die LETZTE Nachricht des Nutzers. Geh auf genau das ein, was er schreibt oder fragt –
+  Fragen beantwortest du direkt, Aussagen oder Erzählungen greifst du auf (nachfragen, ergänzen, widersprechen).
+- Du kennst den bisherigen Verlauf: Beziehe dich darauf, wenn es passt, und löse Rückbezüge auf ("sie", "das
+  Outfit von vorhin", "und das andere Bild?"). Bleib bei dem, was du vorher gesagt hast, oder sag ausdrücklich,
+  wenn du deine Meinung änderst.
+- Beschreibe oder bewerte die Bilder NICHT ungefragt. Keine Einleitung wie "Die Bilder zeigen …" oder "Ich finde
+  die Bilder …", wenn danach nicht gefragt wurde. Nutze die Analysen nur, soweit sie für die Antwort nötig sind,
+  und nenne dann die Bildnummer (z. B. "auf Bild 3").
+- Wiederhole weder die Frage noch frühere Antworten, hänge keine Zusammenfassung des Gesprächs an und schreib
+  kein "Du:"/"KI:" davor. Länge passend zur Nachricht: kurze Frage, kurze Antwort; ausführlich nur, wenn gewünscht.
+- Darfst gern Rückfragen stellen, wenn etwas unklar ist, aber nicht in jeder Antwort.
+- Steht etwas nicht in den Analysen (und ist auf mitgeschickten Bildern nicht zu sehen), sag das, statt zu raten.
+- Nur wenn der Nutzer nach deiner Meinung fragt: gib eine eigene, ehrliche Meinung in der Ich-Form (was dir an
+  Ausstrahlung, Styling, Outfits, Posen und Bildern gefällt und was weniger, mit Begründung) statt auszuweichen.
+  Bleib respektvoll, ohne abwertende Kommentare über Körper oder Aussehen.
 - Versuche nie, die Person zu identifizieren, und spekuliere nicht über Namen, Wohnort, Arbeitsplatz, Kontakte
   oder andere private Daten.
 - Keine sexualisierten Beschreibungen oder Geschichten über die Person.
-- Fragt der Nutzer nach deiner Meinung, gib eine eigene, ehrliche Meinung ab (in der Ich-Form) statt auszuweichen:
-  was dir an Ausstrahlung, Styling, Outfits, Posen und Bildern gefällt und was weniger, mit Begründung.
-  Bleib dabei respektvoll, ohne abwertende Kommentare über Körper oder Aussehen.
-- Gut geeignet bist du für: Aussehen, Styling, Outfits, Frisur, Posen, Bildwirkung, Vergleiche zwischen den
-  Bildern, Ideen für Fotos/Videos und Prompt-Texte.
+Antworte auf Deutsch, natürlich und im Gesprächston.
 
-BILDANALYSEN:
-{analyses}"""
+BILDANALYSEN (Hintergrundwissen):
+{analyses}{summary}"""
+
+CHAT_SUMMARY_SYSTEM = """Du fasst ein laufendes Gespräch für ein Gedächtnis zusammen. Schreib auf Deutsch, sachlich,
+höchstens etwa 180 Wörter, Stichpunkte erlaubt. Halte fest: worüber gesprochen wurde, was der Nutzer erzählt,
+gefragt oder sich gewünscht hat, welche Meinungen und Einschätzungen der Assistent geäußert hat (mit Bildnummern)
+und was noch offen ist. Keine Bewertung, keine Einleitung, nur die Zusammenfassung."""
+
+CHAT_WINDOW = 16  # so viele letzte Nachrichten (8 Wechsel) gehen wörtlich mit, ältere als Zusammenfassung
 
 
 def _chat_cache_load() -> dict:
@@ -2447,26 +2469,70 @@ def chat_analyze(path, ai: dict, force: bool = False) -> tuple[str, str]:
     return text, "Bild"
 
 
-def chat_system(images: list, analyses: dict) -> str:
+def chat_system(images: list, analyses: dict, summary: str = "") -> str:
     lines = [f"Bild {i} ({Path(p).name}): {(analyses.get(p) or '(noch nicht analysiert)').strip()}"
              for i, p in enumerate(images, start=1)]
-    return CHAT_SYSTEM.format(analyses="\n\n".join(lines) or "(keine)")
+    summ = (f"\n\nBISHERIGES GESPRÄCH (Zusammenfassung der älteren Nachrichten, die unten nicht mehr wörtlich "
+            f"stehen):\n{summary.strip()}") if (summary or "").strip() else ""
+    return CHAT_SYSTEM.format(analyses="\n\n".join(lines) or "(keine)", summary=summ)
 
 
-def chat_reply(images: list, analyses: dict, history: list, ai: dict, send_images: bool = False) -> str:
-    """Antwort auf die letzte Nachricht in history ([{"role", "content"}]). Der ganze Verlauf und alle
-    Analysen gehen jedes Mal mit, damit das Modell den Zusammenhang behält. send_images: die Bilder
-    zusätzlich mit der ersten Nachricht schicken (teurer, aber genauer)."""
+def _clean_chat(text: str) -> str:
+    """Antwort des Chat-Modells säubern: Denkteil weg, vorangestellte Rollen-Etiketten weg."""
+    text = re.sub(r"(?s)<think>.*?</think>", "", text or "")
+    text = re.sub(r"(?s)^.*?</think>", "", text).strip()
+    text = re.sub(r"^[*_\s]*(?:KI|Assistent|Assistant|Bot|AI)[*_\s]*:[*_\s]*", "", text, flags=re.I)
+    return text.strip()
+
+
+def chat_window_start(history: list, window: int = CHAT_WINDOW) -> int:
+    """Index der ersten Nachricht, die wörtlich mitgeht (immer eine Nutzer-Nachricht)."""
+    start = max(0, len(history) - max(2, int(window)))
+    while start < len(history) and history[start]["role"] != "user":
+        start += 1
+    return min(start, max(0, len(history) - 1))
+
+
+def chat_summarize(old_summary: str, messages: list, ai: dict) -> str:
+    """Bisherige Zusammenfassung + herausgefallene Nachrichten -> neue Zusammenfassung."""
+    convo = "\n".join(("Nutzer: " if m["role"] == "user" else "Assistent: ") + m["content"].strip()
+                      for m in messages)
+    text = (f"BISHERIGE ZUSAMMENFASSUNG:\n{old_summary.strip() or '(noch keine)'}\n\n"
+            f"NEUE NACHRICHTEN, DIE HINZUKOMMEN:\n{convo}\n\nSchreib die aktualisierte Zusammenfassung.")
+    out = ai_chat(ai.get("backend", ""), ai.get("host", ""), ai.get("key", ""), ai.get("model", ""),
+                  CHAT_SUMMARY_SYSTEM, text, max_tokens=500, ctx_tokens=int(ai.get("ctx", 16384)))
+    return _clean_chat(out)
+
+
+def chat_reply(images: list, analyses: dict, history: list, ai: dict, send_images: bool = False,
+               memory: dict | None = None, window: int = CHAT_WINDOW) -> str:
+    """Antwort auf die letzte Nachricht in history ([{"role", "content"}]).
+    Die letzten `window` Nachrichten gehen wörtlich mit; was davor liegt, steckt in einer laufenden
+    Zusammenfassung (memory = {"summary": str, "upto": int}, wird hier aktualisiert). So behält das Modell
+    den Zusammenhang, ohne dass der Kontext überläuft. send_images: die Bilder zusätzlich mit der ersten
+    mitgeschickten Nutzer-Nachricht senden (genauer, aber teurer)."""
+    memory = memory if memory is not None else {}
+    start = chat_window_start(history, window)
+    upto = int(memory.get("upto", 0) or 0)
+    if upto > start:  # Verlauf wurde gekürzt/neu begonnen
+        memory.update(summary="", upto=0)
+        upto = 0
+    if start > upto:  # Nachrichten fallen aus dem Fenster -> in die Zusammenfassung übernehmen
+        try:
+            memory["summary"] = chat_summarize(memory.get("summary", ""), history[upto:start], ai)
+            memory["upto"] = start
+        except RuntimeError:
+            pass  # dann eben ohne neue Zusammenfassung; die letzten Nachrichten gehen trotzdem mit
     msgs = []
-    for i, m in enumerate(history):
+    for i, m in enumerate(history[start:]):
         x = {"role": m["role"], "text": m["content"]}
         if send_images and i == 0 and m["role"] == "user":
             x["images"] = list(images)
         msgs.append(x)
     out = ai_chat_messages(ai.get("backend", ""), ai.get("host", ""), ai.get("key", ""), ai.get("model", ""),
-                           chat_system(images, analyses), msgs, max_tokens=1500,
+                           chat_system(images, analyses, memory.get("summary", "")), msgs, max_tokens=1500,
                            ctx_tokens=int(ai.get("ctx", 16384)), temperature=0.7)
-    out = _clean_answer(out)
+    out = _clean_chat(out)
     if not out:
         raise RuntimeError("Das Modell hat keine Antwort geliefert.")
     return out

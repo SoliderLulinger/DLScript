@@ -1,5 +1,32 @@
 # Änderungsprotokoll
 
+## 1.6-beta (2026-11-30)
+- **Neue Gliederung der Oberfläche:** Statt acht nummerierter Rubriken gibt es links drei Reiter – **⬇ Download**
+  (inkl. TikTok-Anmeldung, die nur noch bei TikTok erscheint, Gelbooru-Preload und Download-Verlauf), **🗂 Medien**
+  (Medien laden, Screenshots, Metadaten) und **🤖 KI** (KI-Server & Modell, H3-Prompt). „KI-Server“ und „Screenshots“
+  sind getrennt; die Kontextlänge sitzt jetzt beim KI-Server (galt schon immer auch für den Chat). Der **Chat** ist als
+  eigener Reiter neben die Galerie gewandert und hat dort die volle Breite. Spaltenbreite und Galeriehöhe stecken in
+  „⚙ Ansicht“ oben rechts, Filter & Sortierung in einem Aufklappmenü über der Galerie.
+- **Galerie auf Seiten:** Höchstens 50 Medien pro Seite; Blättern oben (Seitenauswahl) und am Ende der Galerie
+  (Zurück/Weiter). Beim Seitenwechsel springt die Galerie nach oben; bei neuem Material oder geänderten Filtern geht es
+  zurück auf Seite 1. Während eines Downloads werden live höchstens 50 Dateien gezeigt (der Rest wird gezählt und
+  erscheint danach auf den Seiten). Screenshots lassen sich für „Diese Seite“ wählen.
+- **Dickere Scrollleisten** (18 px, gut sichtbar in Lila) für Galerie, Chat und Listen – auch in Chrome/Edge, wo die
+  Leiste bisher durch Streamlit dünn blieb, und in Firefox.
+- **Chat mit Gedächtnis und echtem Gesprächsfluss:** Der Bot antwortet auf die jeweils letzte Nachricht, löst
+  Rückbezüge aus dem Verlauf auf und beschreibt/bewertet die Bilder nicht mehr bei jeder Antwort ungefragt (die Analysen
+  sind nur Hintergrundwissen). Die letzten 16 Nachrichten gehen wörtlich mit, ältere werden automatisch zusammengefasst
+  (Gedächtnis, einsehbar). Vorangestellte „KI:“-Etiketten werden entfernt. Schlägt das Senden fehl, steht die Nachricht
+  wieder im Eingabefeld.
+- **Gelbooru: automatische Pause** von 30 Sekunden nach je 200 geladenen Dateien (Countdown in der Statuszeile, auch
+  beim Laden einer Preload-Auswahl). Die Fertig-Meldung nennt die Anzahl der Pausen.
+- **Fehler behoben:** Bei Gelbooru wurden Dateien des falschen Typs (Videos/Bilder) im normalen Download nicht gezählt
+  und Ladefehler nicht gemeldet. „Nur Neues nachladen“ für TikTok nutzte die Max.-Anzahl der anderen Quellen. Bei einer
+  Eingabeprüfung (z. B. kein Zielordner) verschwand die Galerie. Mehrere veraltete Hinweistexte (z. B. „gesendet wird nur
+  in Rubrik 6“, obwohl auch der Chat sendet) korrigiert. Doppelter Unterordner-Schalter über der Galerie entfernt.
+- **Zukunftssicher:** `use_container_width` (wird von Streamlit entfernt) durch `width="stretch"` ersetzt; benötigt
+  jetzt Streamlit 1.49 oder neuer (wird beim Start automatisch aktualisiert).
+
 ## 1.5.2-beta (2026-11-29)
 - **Absturz behoben** beim Klick auf „Für Chat“ (`TypeError: toggle_chat() takes 1 positional argument but 2 were
   given`), wenn nach dem Update noch die alte Seite mit dem Haken offen war. Der Knopf hat jetzt einen eigenen Schlüssel.

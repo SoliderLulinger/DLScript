@@ -1,5 +1,5 @@
 # Abhängigkeiten für downloader.py (TikTok-Downloader)
-streamlit>=1.45
+streamlit>=1.49   # width="stretch" statt des entfernten use_container_width
 yt-dlp>=2024.8.6
 gallery-dl>=1.28
 pillow>=10.0
