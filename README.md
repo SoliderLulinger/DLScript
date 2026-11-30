@@ -1,4 +1,4 @@
-# TikTok Downloader (Version 1.6-beta)
+# TikTok Downloader (Version 1.6.1-beta)
 
 Lädt Videos von TikTok-Accounts (yt-dlp) sowie Alben und Suchen von Cyberdrop, Turbo, Bunkr
 und Gelbooru (gallery-dl) herunter, zeigt sie in einer Galerie und lässt dich sie selbst mit
@@ -82,7 +82,7 @@ der App ändern. Das Tool legt keine Protokoll- oder Log-Dateien an.
   👍 👎 ⭐ (nochmal klicken nimmt die Markierung zurück). "Nur Markiertes laden" zeigt nur, was du markiert hast. Unter
   "🔎 Filter & Sortierung" filterst du nach Markierung, Typ und Eigenschaft und sortierst, z. B. Favoriten zuerst.
 - **Screenshots aus Videos:** Anzahl n festlegen, in der Galerie unter den Videos "📸 Screenshots" anhaken (oder
-  "Diese Seite / Gefilterte / Alle") und "Screenshots extrahieren". Pro Video entstehen n Bilder in gleichem zeitlichem
+  "☑ Mehrere Videos auf einmal anhaken") und "Screenshots extrahieren". Pro Video entstehen n Bilder in gleichem zeitlichem
   Abstand (20-s-Video, n=10: alle 2 s) in `<Ordnername>_Screenshots/` im Ordner des Videos.
 - **Metadaten:** Die angehakten Ordner (sonst das geladene Material) auslesen: Auflösung, Dauer, Größe, alle Tags nach
   Kategorie, Rating, Quelle, Link. Filter nach Tags, Treffer in der Galerie zeigen, CSV/JSON herunterladen.

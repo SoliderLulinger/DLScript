@@ -363,6 +363,10 @@ def toggle_shot_sel(path: str):
     st.session_state.shot_sel = sel
 
 
+def shot_remove_cb(path: str):
+    st.session_state.shot_sel = [p for p in st.session_state.shot_sel if p != path]
+
+
 def shot_select_cb(mode: str):
     """Videos für Screenshots wählen: 'page' (diese Galerie-Seite), 'shown' (alle gefilterten),
     'all' (alle geladenen) oder 'none'."""
@@ -616,6 +620,8 @@ def refresh_media():
     files = core.collect_media([Path(f) for f in st.session_state.media_src],
                                st.session_state.incl_sub, st.session_state.media_marked_only)
     st.session_state.media_list = [str(p) for p in files]
+    _keep = set(st.session_state.media_list)
+    st.session_state.shot_sel = [p for p in st.session_state.shot_sel if p in _keep]
     st.session_state.view = "media"
 
 
@@ -652,6 +658,7 @@ def meta_fill_cb():
 
 def meta_show_cb(paths: list):
     st.session_state.media_list = list(paths)
+    st.session_state.shot_sel = []
     st.session_state.media_src = []
     st.session_state.view = "media"
 
@@ -665,8 +672,11 @@ def load_cb(folders: list, only_marked: bool):
         return
     old = (list(st.session_state.media_list), list(st.session_state.media_src),
            st.session_state.media_marked_only)
+    old_sel = list(st.session_state.shot_sel)
+    st.session_state.shot_sel = []  # neues Material: alte Screenshot-Haken gelten nicht mehr
     load_media([Path(f) for f in folders], only_marked)
     if not st.session_state.media_list:
+        st.session_state.shot_sel = old_sel
         (st.session_state.media_list, st.session_state.media_src, st.session_state.media_marked_only) = old
         st.session_state.load_msg = {"kind": "error", "text": (
             "Kein markiertes Material gefunden. Markiere Medien mit 👍 👎 ⭐ oder wähle andere Ordner."
@@ -680,6 +690,7 @@ def adopt_gallery():
     items = list(st.session_state.get("gallery_items", []))
     if items:
         st.session_state.media_list = items
+        st.session_state.shot_sel = []
         st.session_state.media_src = []
         st.session_state.view = "media"
 
@@ -1095,26 +1106,37 @@ with col_left:
             shot_videos = [p for p in st.session_state.shot_sel if p in _ml]
             if not st.session_state.media_list:
                 st.caption("Lade zuerst Medien (oben). Danach setzt du in der Galerie unter jedem Video den Haken "
-                           "'📸 Screenshots' oder wählst hier mehrere auf einmal.")
+                           "'📸 Screenshots'.")
             else:
-                _a1, _a2, _a3, _a4 = st.columns(4)
-                _a1.button("Diese Seite", on_click=shot_select_cb, args=("page",), key="shot_page",
-                           width="stretch", help="Alle Videos der aktuellen Galerie-Seite.")
-                _a2.button("Gefilterte", on_click=shot_select_cb, args=("shown",), key="shot_all_shown",
-                           width="stretch", help="Alle Videos, die zu den Filtern passen (alle Seiten).")
-                _a3.button("Alle", on_click=shot_select_cb, args=("all",), key="shot_all_loaded",
-                           width="stretch", help="Alle geladenen Videos, auch wenn sie gefiltert sind.")
-                _a4.button("Keine", on_click=shot_select_cb, args=("none",), key="shot_none",
-                           width="stretch")
-                st.caption(f"{len(shot_videos)} Videos gewählt.")
-                if shot_videos:
+                st.markdown(f"**Markierte Videos: {len(shot_videos)}**")
+                if not shot_videos:
+                    st.caption("Noch keins. Setze in der Galerie unter den gewünschten Videos den Haken "
+                               "'📸 Screenshots'. Nur diese Videos werden verarbeitet.")
+                else:
+                    with st.container(height=min(220, 48 + 38 * len(shot_videos)), border=True):
+                        for _v in shot_videos:
+                            _v1, _v2 = st.columns([6, 1], vertical_alignment="center")
+                            _v1.caption(f"🎬 {rel(_v)}")
+                            _v2.button("✕", key=f"shot_rm::{_v}", on_click=shot_remove_cb, args=(_v,),
+                                       width="stretch", help="Haken entfernen")
                     _outs = sorted({rel(core.shots_folder(p)) for p in shot_videos})
                     st.caption("Ablage: " + " · ".join(_outs[:4]) + (f" · … (+{len(_outs) - 4})"
                                                                      if len(_outs) > 4 else ""))
+                with st.popover("☑ Mehrere Videos auf einmal anhaken", width="stretch"):
+                    st.caption("Setzt den Haken '📸 Screenshots' bei vielen Videos gleichzeitig.")
+                    st.button("Alle Videos dieser Galerie-Seite anhaken", on_click=shot_select_cb, args=("page",),
+                              key="shot_page", width="stretch")
+                    st.button("Alle Videos passend zu den Filtern anhaken (alle Seiten)", on_click=shot_select_cb,
+                              args=("shown",), key="shot_all_shown", width="stretch")
+                    st.button("Alle geladenen Videos anhaken", on_click=shot_select_cb, args=("all",),
+                              key="shot_all_loaded", width="stretch")
+                st.button("Alle Haken entfernen", on_click=shot_select_cb, args=("none",), key="shot_none",
+                          width="stretch", disabled=not shot_videos)
             if not core.find_ffmpeg():
                 st.warning("ffmpeg wurde nicht gefunden. Das Paket 'imageio-ffmpeg' wird beim Start aus "
                            "requirements.txt installiert (Programm neu starten) oder ffmpeg im PATH einrichten.")
-            shots_go = st.button("📸 Screenshots extrahieren", type="primary", width="stretch",
+            shots_go = st.button(f"📸 Screenshots für {len(shot_videos)} markierte Videos extrahieren",
+                                 type="primary", width="stretch",
                                  key="shots_go", disabled=not shot_videos)
 
         # ---- Metadaten ----

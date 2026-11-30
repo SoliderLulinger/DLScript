@@ -1,5 +1,13 @@
 # Änderungsprotokoll
 
+## 1.6.1-beta (2026-11-30)
+- **Screenshots nur noch von den markierten Videos:** Die Auswahl war unsichtbar und blieb hängen – ein Klick auf
+  „Diese Seite / Gefilterte / Alle“ (die *alle* Videos anhaken) galt weiter, auch nach dem Laden anderer Ordner und auf
+  Galerie-Seiten, die man gerade nicht sieht. Jetzt: Beim Laden neuen Materials werden die Haken zurückgesetzt; unter
+  „Screenshots aus Videos“ steht die Liste der markierten Videos (mit ✕ zum Entfernen); der Knopf nennt die Anzahl
+  („Screenshots für N markierte Videos extrahieren“); das Anhaken vieler Videos auf einmal steckt in einem eigenen,
+  eindeutig beschrifteten Menü.
+
 ## 1.6-beta (2026-11-30)
 - **Neue Gliederung der Oberfläche:** Statt acht nummerierter Rubriken gibt es links drei Reiter – **⬇ Download**
   (inkl. TikTok-Anmeldung, die nur noch bei TikTok erscheint, Gelbooru-Preload und Download-Verlauf), **🗂 Medien**
