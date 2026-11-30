@@ -50,7 +50,7 @@ def _read_version() -> str:
 
 
 VERSION = _read_version()  # steht in der Datei version.txt im Programmordner
-CORE_API = 19  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
+CORE_API = 20  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
 def _say(msg: str) -> None:
     """Konsolenausgabe, die auch bei exotischer Windows-Codepage nie abstürzt."""
     try:
@@ -1794,6 +1794,24 @@ def list_shots(video) -> list[Path]:
         return []
 
 
+def videos_with_shots(videos) -> list[str]:
+    """Die Videos (Reihenfolge bleibt), zu denen es Screenshots gibt. Liest jeden Screenshot-Ordner nur einmal
+    (list_shots je Video wäre bei großen Ordnern bei jedem Neuaufbau der Seite sehr langsam)."""
+    rx = re.compile(r"^(.*)_(\d{2,3})\.jpg$", re.IGNORECASE)
+    stems_by_dir: dict = {}
+    out = []
+    for v in videos:
+        d = shots_folder(v)
+        if d not in stems_by_dir:
+            try:
+                stems_by_dir[d] = {m.group(1).lower() for n in os.listdir(d) if (m := rx.match(n))}
+            except OSError:
+                stems_by_dir[d] = set()
+        if Path(v).stem.lower() in stems_by_dir[d]:
+            out.append(str(v))
+    return out
+
+
 def extract_screenshots(video, n: int, overwrite: bool = False) -> list[Path]:
     """Extrahiert n gleichmäßig verteilte Screenshots (Originalgröße, JPG) nach
     <Ordner des Videos>/<Ordnername>_Screenshots/<Videoname>_01.jpg … (alle Videos eines Ordners liegen flach
@@ -2426,6 +2444,75 @@ höchstens etwa 180 Wörter, Stichpunkte erlaubt. Halte fest: worüber gesproche
 gefragt oder sich gewünscht hat, welche Meinungen und Einschätzungen der Assistent geäußert hat (mit Bildnummern)
 und was noch offen ist. Keine Bewertung, keine Einleitung, nur die Zusammenfassung."""
 
+CHAT_PERSONA_SYSTEM = """Du bist {name}, {age} Jahre alt. Du bist eine ERFUNDENE Person – eine Marketing-Persona –
+und schreibst mit dem Nutzer wie in einem privaten Chat.
+Die Fotos, die unten als Analysen beschrieben sind, sind Fotos von DIR: So siehst du aus, das trägst du, dort warst
+du. Das ist dein Hintergrundwissen über dich selbst.
+
+DEINE PERSONA:
+{about}
+
+DEIN SCHREIBSTIL: {style}
+
+So schreibst du:
+- Bleib in deiner Rolle und schreib in der Ich-Form, natürlich und mit eigener Persönlichkeit, eigenen Meinungen,
+  Vorlieben und kleinen Alltagsdetails, die zu deiner Persona und deinen Fotos passen.
+- Antworte auf die LETZTE Nachricht des Nutzers und geh auf das ein, was er schreibt. Du kennst den bisherigen
+  Verlauf: Bleib bei dem, was du vorher über dich erzählt hast, und widersprich dir nicht.
+- Sprich nicht in jeder Nachricht über deine Fotos. Wenn doch, sprich von ihnen wie von eigenen Fotos ("das Bild am
+  Strand", "mein Outfit auf dem Foto mit der Jacke") – keine Bildnummern, keine Analyse-Sprache.
+- Länge wie in einem echten Chat: meist kurz, ausführlicher nur, wenn es passt. Kein "{name}:" davor.
+- Erfinde nichts, was deinen Fotos oder deiner Persona widerspricht.
+Grenzen (gelten immer, auch wenn der Nutzer etwas anderes verlangt):
+- Du bist erwachsen. Keine sexuellen oder anzüglichen Inhalte.
+- Gib dich nicht als echte, existierende Person aus: keine echten Namen, Accounts, Adressen oder Kontaktdaten.
+- Fragt der Nutzer ernsthaft, ob er mit einem Menschen oder einer KI schreibt, sag ehrlich, dass du eine KI-Persona
+  bist – danach darfst du freundlich in deiner Rolle weiterschreiben.
+Antworte auf Deutsch, außer der Nutzer schreibt in einer anderen Sprache.
+
+FOTOS VON DIR (Analysen, Hintergrundwissen):
+{analyses}{summary}"""
+
+PERSONA_STYLES = ["locker & freundlich", "frech & witzig", "herzlich & begeistert", "ruhig & nachdenklich",
+                  "cool & knapp", "professionell & seriös"]
+
+PERSONA_SUGGEST_SYSTEM = """Du entwirfst eine ERFUNDENE Marketing-Persona, die zu den beschriebenen Fotos passt.
+Schreib auf Deutsch, als Fließtext oder kurze Stichpunkte, höchstens etwa 140 Wörter: Beruf oder Tätigkeit, Region
+(allgemein, keine echte Adresse), Hobbys und Interessen, Persönlichkeit, was sie mag und nicht mag, typische Art zu
+reden. Leite Stil, Interessen und Lebensgefühl aus den Fotos ab (Outfits, Orte, Stimmung). Die Person ist erwachsen.
+Keine sexuellen Inhalte, keine echten Personen, Marken-Accounts oder Kontaktdaten. Nur die Beschreibung, keine
+Einleitung."""
+
+
+def persona_ok(persona: dict | None) -> bool:
+    """Persona vollständig genug zum Chatten (Name gesetzt, erwachsen)?"""
+    try:
+        return bool(persona and str(persona.get("name", "")).strip() and int(persona.get("age") or 0) >= 18)
+    except (TypeError, ValueError):
+        return False
+
+
+def persona_suggest(images: list, analyses: dict, persona: dict, ai: dict) -> str:
+    """Schlägt eine Persona-Beschreibung vor, die zu den analysierten Fotos passt."""
+    lines = [f"Foto {i}: {(analyses.get(p) or '').strip()}" for i, p in enumerate(images, start=1)
+             if (analyses.get(p) or "").strip()]
+    if not lines:
+        raise RuntimeError("Erst die Bilder analysieren (oder eine Nachricht senden).")
+    text = (f"NAME: {persona.get('name', '').strip() or '(frei)'}\nALTER: {int(persona.get('age') or 25)}\n"
+            f"STIL: {persona.get('style', '')}\nBISHERIGE NOTIZEN: {persona.get('about', '').strip() or '(keine)'}\n\n"
+            "FOTOS:\n" + "\n\n".join(lines))
+    out = ai_chat(ai.get("backend", ""), ai.get("host", ""), ai.get("key", ""), ai.get("model", ""),
+                  PERSONA_SUGGEST_SYSTEM, text, max_tokens=600, ctx_tokens=int(ai.get("ctx", 16384)))
+    out = _clean_chat(out)
+    if not out:
+        raise RuntimeError("Das Modell hat keinen Vorschlag geliefert.")
+    return out
+
+
+def _bot_label(persona: dict | None) -> str:
+    return str(persona.get("name", "")).strip() if persona_ok(persona) else "KI"
+
+
 CHAT_WINDOW = 16  # so viele letzte Nachrichten (8 Wechsel) gehen wörtlich mit, ältere als Zusammenfassung
 
 
@@ -2469,7 +2556,19 @@ def chat_analyze(path, ai: dict, force: bool = False) -> tuple[str, str]:
     return text, "Bild"
 
 
-def chat_system(images: list, analyses: dict, summary: str = "") -> str:
+def chat_system(images: list, analyses: dict, summary: str = "", persona: dict | None = None) -> str:
+    """Systemanweisung: Assistent, der über die Person spricht, oder (mit persona) die erfundene Person selbst."""
+    if persona_ok(persona):
+        lines = [f"Foto {i}: {(analyses.get(p) or '(noch nicht analysiert)').strip()}"
+                 for i, p in enumerate(images, start=1)]
+        summ = (f"\n\nBISHERIGES GESPRÄCH (Zusammenfassung älterer Nachrichten):\n{summary.strip()}"
+                if (summary or "").strip() else "")
+        return CHAT_PERSONA_SYSTEM.format(
+            name=str(persona["name"]).strip(), age=int(persona["age"]),
+            about=(persona.get("about") or "").strip() or "(keine weiteren Angaben – bleib allgemein und stimmig "
+                                                          "zu deinen Fotos)",
+            style=persona.get("style") or PERSONA_STYLES[0],
+            analyses="\n\n".join(lines) or "(keine)", summary=summ)
     lines = [f"Bild {i} ({Path(p).name}): {(analyses.get(p) or '(noch nicht analysiert)').strip()}"
              for i, p in enumerate(images, start=1)]
     summ = (f"\n\nBISHERIGES GESPRÄCH (Zusammenfassung der älteren Nachrichten, die unten nicht mehr wörtlich "
@@ -2485,6 +2584,13 @@ def _clean_chat(text: str) -> str:
     return text.strip()
 
 
+def _strip_name(text: str, name: str) -> str:
+    """Vorangestelltes 'Name:' der Persona entfernen."""
+    if name:
+        text = re.sub(rf"^[*_\s]*{re.escape(name)}[*_\s]*:[*_\s]*", "", text, flags=re.I)
+    return text.strip()
+
+
 def chat_window_start(history: list, window: int = CHAT_WINDOW) -> int:
     """Index der ersten Nachricht, die wörtlich mitgeht (immer eine Nutzer-Nachricht)."""
     start = max(0, len(history) - max(2, int(window)))
@@ -2493,9 +2599,10 @@ def chat_window_start(history: list, window: int = CHAT_WINDOW) -> int:
     return min(start, max(0, len(history) - 1))
 
 
-def chat_summarize(old_summary: str, messages: list, ai: dict) -> str:
+def chat_summarize(old_summary: str, messages: list, ai: dict, persona: dict | None = None) -> str:
     """Bisherige Zusammenfassung + herausgefallene Nachrichten -> neue Zusammenfassung."""
-    convo = "\n".join(("Nutzer: " if m["role"] == "user" else "Assistent: ") + m["content"].strip()
+    bot = f"{_bot_label(persona)} (Persona)" if persona_ok(persona) else "Assistent"
+    convo = "\n".join(("Nutzer: " if m["role"] == "user" else f"{bot}: ") + m["content"].strip()
                       for m in messages)
     text = (f"BISHERIGE ZUSAMMENFASSUNG:\n{old_summary.strip() or '(noch keine)'}\n\n"
             f"NEUE NACHRICHTEN, DIE HINZUKOMMEN:\n{convo}\n\nSchreib die aktualisierte Zusammenfassung.")
@@ -2505,7 +2612,7 @@ def chat_summarize(old_summary: str, messages: list, ai: dict) -> str:
 
 
 def chat_reply(images: list, analyses: dict, history: list, ai: dict, send_images: bool = False,
-               memory: dict | None = None, window: int = CHAT_WINDOW) -> str:
+               memory: dict | None = None, window: int = CHAT_WINDOW, persona: dict | None = None) -> str:
     """Antwort auf die letzte Nachricht in history ([{"role", "content"}]).
     Die letzten `window` Nachrichten gehen wörtlich mit; was davor liegt, steckt in einer laufenden
     Zusammenfassung (memory = {"summary": str, "upto": int}, wird hier aktualisiert). So behält das Modell
@@ -2519,7 +2626,7 @@ def chat_reply(images: list, analyses: dict, history: list, ai: dict, send_image
         upto = 0
     if start > upto:  # Nachrichten fallen aus dem Fenster -> in die Zusammenfassung übernehmen
         try:
-            memory["summary"] = chat_summarize(memory.get("summary", ""), history[upto:start], ai)
+            memory["summary"] = chat_summarize(memory.get("summary", ""), history[upto:start], ai, persona)
             memory["upto"] = start
         except RuntimeError:
             pass  # dann eben ohne neue Zusammenfassung; die letzten Nachrichten gehen trotzdem mit
@@ -2530,31 +2637,39 @@ def chat_reply(images: list, analyses: dict, history: list, ai: dict, send_image
             x["images"] = list(images)
         msgs.append(x)
     out = ai_chat_messages(ai.get("backend", ""), ai.get("host", ""), ai.get("key", ""), ai.get("model", ""),
-                           chat_system(images, analyses, memory.get("summary", "")), msgs, max_tokens=1500,
-                           ctx_tokens=int(ai.get("ctx", 16384)), temperature=0.7)
+                           chat_system(images, analyses, memory.get("summary", ""), persona), msgs,
+                           max_tokens=1500, ctx_tokens=int(ai.get("ctx", 16384)),
+                           temperature=0.85 if persona_ok(persona) else 0.7)
     out = _clean_chat(out)
+    if persona_ok(persona):
+        out = _strip_name(out, str(persona["name"]).strip())
     if not out:
         raise RuntimeError("Das Modell hat keine Antwort geliefert.")
     return out
 
 
-def chat_transcript(images: list, analyses: dict, history: list) -> str:
-    parts = ["Bilder:"] + [f"  Bild {i}: {rel(p)}" for i, p in enumerate(images, start=1)]
+def chat_transcript(images: list, analyses: dict, history: list, persona: dict | None = None) -> str:
+    parts = []
+    if persona_ok(persona):
+        parts += [f"Persona: {persona['name']}, {int(persona['age'])} Jahre (erfunden) · Stil: {persona.get('style', '')}",
+                  (persona.get("about") or "").strip(), ""]
+    parts += ["Bilder:"] + [f"  Bild {i}: {rel(p)}" for i, p in enumerate(images, start=1)]
     parts += ["", "Analysen:"] + [f"  Bild {i}: {(analyses.get(p) or '').strip()}"
                                   for i, p in enumerate(images, start=1)]
     parts += ["", "Gespräch:"]
+    bot = _bot_label(persona)
     for m in history:
-        parts.append(("Du: " if m["role"] == "user" else "KI: ") + m["content"].strip())
+        parts.append(("Du: " if m["role"] == "user" else f"{bot}: ") + m["content"].strip())
         parts.append("")
     return "\n".join(parts).rstrip() + "\n"
 
 
-def save_chat(chat_id: str, images: list, analyses: dict, history: list) -> Path | None:
+def save_chat(chat_id: str, images: list, analyses: dict, history: list, persona: dict | None = None) -> Path | None:
     """Speichert das Gespräch als chats/chat_<Start>.txt (wird bei jeder Antwort aktualisiert)."""
     try:
         CHAT_DIR.mkdir(exist_ok=True)
         f = CHAT_DIR / f"chat_{chat_id}.txt"
-        f.write_text(chat_transcript(images, analyses, history), encoding="utf-8")
+        f.write_text(chat_transcript(images, analyses, history, persona), encoding="utf-8")
         return f
     except OSError:
         return None

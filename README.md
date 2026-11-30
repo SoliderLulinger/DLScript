@@ -1,4 +1,4 @@
-# TikTok Downloader (Version 1.6.1-beta)
+# TikTok Downloader (Version 1.7-beta)
 
 Lädt Videos von TikTok-Accounts (yt-dlp) sowie Alben und Suchen von Cyberdrop, Turbo, Bunkr
 und Gelbooru (gallery-dl) herunter, zeigt sie in einer Galerie und lässt dich sie selbst mit
@@ -98,12 +98,22 @@ der App ändern. Das Tool legt keine Protokoll- oder Log-Dateien an.
 **💬 Chat (rechts)**
 - In der Galerie unter den Bildern "💬 Für Chat" klicken (höchstens 24). Jedes Bild wird einmal analysiert (eigener
   Speicher `chats/analysen.json`, unter "Bilder im Chat & Analysen" bearbeitbar).
-- Der Bot geht auf deine jeweils letzte Nachricht ein und kennt den Verlauf: Die letzten 16 Nachrichten gehen wörtlich
-  mit, ältere werden automatisch zu einem kurzen **Gedächtnis** zusammengefasst (unter dem Gespräch einsehbar). Die
-  Bildanalysen sind Hintergrundwissen – der Bot beschreibt oder bewertet die Bilder nicht ungefragt.
-- "🤔 Deine Meinung?" fragt nach seiner ehrlichen Meinung. Optional die Bilder selbst mitsenden. Das Modell spekuliert
-  nicht über Identität, Wohnort oder andere private Daten. Gespräche werden in `chats/` gespeichert; "Neues Gespräch"
-  leert Verlauf und Gedächtnis.
+- **Mit wem schreibst du?**
+  - **🤖 Assistent:** spricht *über* die Person auf den Bildern, beantwortet Fragen, gibt auf Wunsch ("🤔 Deine
+    Meinung?") eine ehrliche Einschätzung.
+  - **🎭 Persona:** eine *erfundene* Person hinter den Bildern (z. B. für Marketing). Name, Alter (ab 18), Schreibstil
+    und Beschreibung (Beruf, Region, Hobbys, Charakter) eintragen – oder mit "🪄 Passend zu den Bildern vorschlagen"
+    entwerfen lassen. Die analysierten Bilder gelten als ihre eigenen Fotos; sie schreibt in der Ich-Form wie in einem
+    privaten Chat. Grenzen: immer erwachsen, keine sexuellen Inhalte, gibt sich nicht als echte Person aus, und auf
+    die ernst gemeinte Frage "Bist du eine KI?" antwortet sie ehrlich. Die Persona wird gespeichert.
+  - Ein Wechsel des Modus beginnt ein neues Gespräch.
+- Der Chat geht auf deine jeweils letzte Nachricht ein und kennt den Verlauf: Die letzten 16 Nachrichten gehen
+  wörtlich mit, ältere werden automatisch zu einem kurzen **Gedächtnis** zusammengefasst (unter dem Gespräch
+  einsehbar).
+- Optional die Bilder selbst mitsenden. Gespräche werden in `chats/` gespeichert; "Neues Gespräch" leert Verlauf und
+  Gedächtnis.
+- "Analysen neu erstellen" gilt jeweils nur für die nächste Aktion und schaltet sich danach wieder aus (ebenso beim
+  H3-Prompt und "Vorhandene Screenshots neu erzeugen").
 
 Videos laden und spielen nur, solange sie im sichtbaren Bereich sind.
 

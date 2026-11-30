@@ -1,5 +1,26 @@
 # Änderungsprotokoll
 
+## 1.7-beta (2026-11-30)
+- **Neu: Persona im Chat.** Umschalter „Mit wem schreibst du?“: 🤖 Assistent (spricht über die Person) oder
+  🎭 Persona – eine erfundene Person hinter den Bildern, z. B. für Marketing. Name, Alter (ab 18), Schreibstil und
+  Beschreibung eintragen oder mit „🪄 Passend zu den Bildern vorschlagen“ entwerfen lassen. Die analysierten Bilder gelten
+  als ihre eigenen Fotos; sie schreibt in der Ich-Form, bleibt konsistent zu dem, was sie früher erzählt hat (auch über
+  das Gedächtnis), nennt keine Bildnummern. Grenzen: erwachsen, keine sexuellen Inhalte, keine echte Person, ehrliche
+  Antwort auf die ernst gemeinte Frage, ob man mit einer KI schreibt. Persona wird in settings.json gespeichert,
+  Gespräche mit Persona-Angaben in chats/. Ein Moduswechsel beginnt ein neues Gespräch.
+- **Kompletter Review – behoben:**
+  - **Einmal-Schalter blieben aktiv:** „Analysen neu erstellen“ (Chat und H3-Prompt) blieb angehakt, danach analysierte
+    *jede* weitere Nachricht bzw. jeder Prompt wieder alle Bilder neu (langsam, bei OpenRouter teuer). „Vorhandene
+    Screenshots neu erzeugen“ blieb ebenfalls an und überschrieb bei jedem Lauf. Alle drei schalten sich jetzt nach
+    einmaliger Verwendung wieder aus.
+  - **Absturz bei doppelten Videos:** Lagen zwei inhaltlich identische Videos auf einer Galerie-Seite, brach die Galerie
+    mit Streamlit-Versionen vor ~1.59 ab („unique key … video element“). Jetzt erscheint ein Hinweis „Duplikat“.
+  - **Langsamkeit bei großen Ordnern:** Der H3-Prompt durchsuchte bei jedem Klick für jedes geladene Video den
+    Screenshot-Ordner; jetzt wird jeder Ordner einmal gelesen.
+  - Nach einem Download ohne neue Dateien oder mit Fehler blieb die Galerie im Download-Modus hängen; jetzt erscheint
+    wieder das geladene Material, bei Fehlern inkl. der bis dahin geladenen Dateien.
+  - „Persona:“/„KI:“-Präfixe vor Antworten werden entfernt.
+
 ## 1.6.1-beta (2026-11-30)
 - **Screenshots nur noch von den markierten Videos:** Die Auswahl war unsichtbar und blieb hängen – ein Klick auf
   „Diese Seite / Gefilterte / Alle“ (die *alle* Videos anhaken) galt weiter, auch nach dem Laden anderer Ordner und auf

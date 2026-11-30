@@ -85,7 +85,7 @@ st.set_page_config(page_title=f"TikTok Downloader v{core.VERSION}", layout="wide
 # Nach einem Update im laufenden Betrieb lädt Streamlit nur diese Datei neu, nicht tt_core.py.
 # Dann passen Versionen nicht zusammen -> klare Anweisung statt Fehlermeldung.
 _disk_version = core._read_version() if hasattr(core, "_read_version") else core.VERSION
-if getattr(core, "CORE_API", 0) < 19:
+if getattr(core, "CORE_API", 0) < 20:
     st.error("⚠️ Die Datei **tt_core.py** ist älter als **downloader.py** – das Update wurde nicht vollständig "
              f"eingespielt. Geladen wurde: `{getattr(core, '__file__', '?')}`. Bitte das Programm schließen und "
              "`tt_core.py` aus dem aktuellen Update bzw. Komplettpaket in genau diesen Ordner kopieren "
@@ -308,7 +308,8 @@ PAGE_SIZE = 50  # Medien pro Galerie-Seite
 
 def show_video(path: str, key: str):
     """Video stumm, automatisch und in Schleife. Ein eindeutiger Alt-Text macht jedes Element
-    unverwechselbar (identische Dateien würden sonst in neuem Streamlit einen Fehler auslösen)."""
+    unverwechselbar. Ältere Streamlit-Versionen kennen 'alt' nicht und lehnen dann ein zweites, inhaltlich
+    identisches Video ab -> statt eines Absturzes erscheint ein Hinweis auf das Duplikat."""
     base = {"autoplay": True, "muted": True, "loop": True}
     for kwargs in ({**base, "alt": f"{Path(path).name} [{key}]"}, base, {}):
         try:
@@ -316,6 +317,11 @@ def show_video(path: str, key: str):
             return
         except TypeError:  # ältere Streamlit-Version kennt einzelne Optionen nicht
             continue
+        except Exception as e:  # noqa: BLE001
+            if "Duplicate" in type(e).__name__:
+                st.info("🎬 Duplikat: inhaltlich identisch mit einem anderen Video auf dieser Seite.")
+                return
+            raise
 
 
 def _tabs(labels: list, key: str):
@@ -334,6 +340,18 @@ def _scroll_box(height: int, bottom: bool = False):
         except TypeError:
             pass
     return st.container(height=height, border=True)
+
+
+def _reset_later(key: str):
+    """Einmal-Schalter (z. B. 'Analysen neu erstellen') beim nächsten Neuaufbau wieder ausschalten, damit er nicht
+    unbemerkt für alle weiteren Aktionen aktiv bleibt."""
+    st.session_state[f"_reset::{key}"] = True
+
+
+def _apply_reset(key: str):
+    """Vor dem Anlegen des Schalters aufrufen."""
+    if st.session_state.pop(f"_reset::{key}", False):
+        st.session_state[key] = False
 
 
 def _toast(msg: str, icon: str = "✅"):
@@ -692,6 +710,8 @@ def adopt_gallery():
         st.session_state.media_list = items
         st.session_state.shot_sel = []
         st.session_state.media_src = []
+        st.session_state.view = "media"
+    elif st.session_state.media_list:  # nichts Neues geladen: wieder das bisherige Material zeigen
         st.session_state.view = "media"
 
 
@@ -1099,8 +1119,10 @@ with col_left:
                 help="Gleichmäßig über das Video verteilt. Beispiel: 10 Bilder bei 20 Sekunden = alle 2 Sekunden "
                      "eines (jeweils in der Mitte ihres Abschnitts, also nie das allererste/letzte Bild).")
             persist(shots_n=int(shots_n))
-            shots_over = st.checkbox("Vorhandene Screenshots neu erzeugen", value=False, key="shots_over",
-                                     help="Aus: Videos, die schon genau diese Anzahl Screenshots haben, werden "
+            _apply_reset("shots_over")
+            shots_over = st.checkbox("Vorhandene Screenshots neu erzeugen", key="shots_over",
+                                     help="Gilt nur für den nächsten Lauf (wird danach wieder ausgeschaltet). Aus: "
+                                          "Videos, die schon genau diese Anzahl Screenshots haben, werden "
                                           "übersprungen.")
             _ml = set(st.session_state.media_list)
             shot_videos = [p for p in st.session_state.shot_sel if p in _ml]
@@ -1291,8 +1313,8 @@ with col_left:
             persist(h3_idea=h3_idea)
 
             # Screenshots auswählen
-            _vids_shots = [p for p in st.session_state.media_list
-                           if core.media_kind(p) == "video" and core.list_shots(p)]
+            _vids_shots = core.videos_with_shots(p for p in st.session_state.media_list
+                                                 if core.media_kind(p) == "video")
             st.markdown("**Screenshots auswählen**")
             if not _vids_shots:
                 st.caption("Noch keine Screenshots: unter '🗂 Medien → Screenshots aus Videos' erzeugen. Videos und "
@@ -1391,8 +1413,10 @@ with col_left:
             h3_ana = _g1.button("🔍 Material analysieren", width="stretch", key="h3_ana",
                                 disabled=not _refs, help="Lässt jedes gewählte Bild/Video einzeln vom Modell "
                                 "beschreiben. Bereits analysierte werden übersprungen.")
-            h3_reana = _g2.checkbox("Analysen neu erstellen", value=False, key="h3_reana",
-                                    help="Gilt für beide Knöpfe: alle Referenzen werden neu analysiert.")
+            _apply_reset("h3_reana")
+            h3_reana = _g2.checkbox("Analysen neu erstellen", key="h3_reana",
+                                    help="Gilt für den nächsten Klick auf einen der beiden Knöpfe (wird danach wieder "
+                                         "ausgeschaltet): alle Referenzen werden neu analysiert.")
             h3_go = st.button("✨ Prompt erstellen", type="primary", width="stretch", key="h3_go",
                               disabled=_blocked or not h3_idea.strip(),
                               help="Analysiert zuerst alles noch nicht Analysierte und schreibt dann den Prompt.")
@@ -1419,6 +1443,8 @@ with col_left:
                         st.session_state.h3_out_new = _res["prompt"]
                 except RuntimeError as e:
                     st.session_state.h3_err = str(e)
+                if h3_reana:
+                    _reset_later("h3_reana")
                 # Analysefelder mit den neuen Ergebnissen füllen
                 for _r in _P + _V:
                     st.session_state.pop(_ana_key(_r["path"], _r["role"], ai_model), None)
@@ -1458,6 +1484,10 @@ if _lm:
             st.success(f"{len(st.session_state.media_list)} Dateien geladen ({_np} Seiten), davon {_marked} von dir "
                        "markiert.")
 
+for _kind, _msg in st.session_state.pop("shots_report", []) or []:
+    with progress_area:
+        getattr(st, _kind)(_msg)
+
 # 'Nur Neues nachladen' (einmalig) – schon hier, damit die Galerie weiß, dass gleich ein Download läuft
 _redo = st.session_state.pop("redo_job", None)
 if _redo:
@@ -1470,14 +1500,78 @@ if _redo:
 # ==========================================================================
 # Rechte Spalte: Galerie und Chat
 # ==========================================================================
+def chat_mode_cb():
+    """Wechsel Assistent <-> Persona: neues Gespräch beginnen (der alte Verlauf passt nicht zur neuen Rolle)."""
+    if st.session_state.chat_hist:
+        chat_reset_cb(False)
+        st.session_state.chat_msg = "Modus gewechselt – neues Gespräch begonnen (das alte ist unter chats/ gespeichert)."
+    persist(chat_mode=st.session_state.get("chat_mode_sel", "bot"))
+
+
+def persona_save_cb():
+    persist(persona={"name": st.session_state.get("persona_name", "").strip(),
+                     "age": int(st.session_state.get("persona_age", 25)),
+                     "style": st.session_state.get("persona_style", core.PERSONA_STYLES[0]),
+                     "about": st.session_state.get("persona_about", "").strip()})
+
+
+def current_persona() -> dict:
+    return {"name": st.session_state.get("persona_name", "").strip(),
+            "age": int(st.session_state.get("persona_age", 25)),
+            "style": st.session_state.get("persona_style", core.PERSONA_STYLES[0]),
+            "about": st.session_state.get("persona_about", "").strip()}
+
+
+def render_persona(ci: list, ana: dict) -> tuple[dict, bool]:
+    """Persona-Eingabe. Rückgabe: (Persona, Vorschlag angefordert)."""
+    _sp = SAVED.get("persona") if isinstance(SAVED.get("persona"), dict) else {}
+    st.session_state.setdefault("persona_name", _sp.get("name", ""))
+    st.session_state.setdefault("persona_age", max(18, int(_sp.get("age") or 25)))
+    st.session_state.setdefault("persona_style", _sp.get("style") if _sp.get("style") in core.PERSONA_STYLES
+                                else core.PERSONA_STYLES[0])
+    st.session_state.setdefault("persona_about", _sp.get("about", ""))
+    if "persona_about_new" in st.session_state:  # Vorschlag des Modells übernehmen (vor dem Anlegen des Felds)
+        st.session_state.persona_about = st.session_state.pop("persona_about_new")
+        persona_save_cb()
+    p = current_persona()
+    with st.expander(f"🎭 Persona: {p['name'] or '(noch ohne Namen)'}, {p['age']}", expanded=not p["name"]):
+        st.caption("Eine erfundene Person, die hinter den Bildern steht: Die analysierten Bilder gelten als ihre "
+                   "eigenen Fotos (Aussehen, Outfits, Orte). Sie schreibt in der Ich-Form mit dir wie in einem "
+                   "Chat. Änderungen gelten ab der nächsten Nachricht.")
+        _p1, _p2 = st.columns([3, 1])
+        _p1.text_input("Name", key="persona_name", placeholder="z. B. Justin", on_change=persona_save_cb)
+        _p2.number_input("Alter", 18, 99, key="persona_age", on_change=persona_save_cb,
+                         help="Personas sind immer erwachsen (mindestens 18).")
+        st.selectbox("Schreibstil", core.PERSONA_STYLES, key="persona_style", on_change=persona_save_cb)
+        st.text_area("Wer ist die Person? (Beruf, Region, Hobbys, Charakter, Art zu reden …)", key="persona_about",
+                     height=130, on_change=persona_save_cb,
+                     placeholder="z. B. Fitnesstrainer aus Norddeutschland, liebt Surfen und Kaffee, offen, etwas "
+                                 "selbstironisch, schreibt kurz und mit Emojis.")
+        sug = st.button("🪄 Passend zu den Bildern vorschlagen", key="persona_suggest", width="stretch",
+                        disabled=not ci,
+                        help="Das Modell entwirft Beruf, Hobbys und Charakter passend zu den analysierten Bildern "
+                             "(Name, Alter und deine Notizen werden berücksichtigt). Ersetzt den Text oben.")
+        if not p["name"]:
+            st.warning("Bitte einen Namen eintragen – ohne Namen kann die Persona nicht schreiben.")
+    return current_persona(), sug
+
+
 def render_chat():
-    """Reiter '💬 Chat': mit dem Modell über die Person auf den gewählten Bildern sprechen."""
+    """Reiter '💬 Chat': mit dem Modell über die Person sprechen – oder mit der erfundenen Persona selbst."""
     _ai8 = _ai
     _cm = st.session_state.pop("chat_msg", None)
     if _cm:
         st.info(_cm)
     _ci = [p for p in st.session_state.chat_imgs if Path(p).is_file()]
     st.session_state.chat_imgs = _ci
+
+    _modes = {"🤖 Assistent (spricht über die Person)": "bot", "🎭 Persona (die Person selbst, erfunden)": "persona"}
+    st.session_state.setdefault("chat_mode_sel", SAVED.get("chat_mode", "bot") if SAVED.get("chat_mode") in
+                                ("bot", "persona") else "bot")
+    st.radio("Mit wem schreibst du?", list(_modes.values()), key="chat_mode_sel", horizontal=True,
+             format_func=lambda v: {k2: k1 for k1, k2 in _modes.items()}[v], on_change=chat_mode_cb)
+    is_persona = st.session_state.chat_mode_sel == "persona"
+
     if not _ci:
         st.info("Klicke in der Galerie unter den Bildern auf '💬 Für Chat' (Screenshots: unter '🗂 Medien' den "
                 "📸-Ordner laden). Nur diese Bilder verwendet der Chat; jedes wird einmal analysiert.")
@@ -1487,6 +1581,14 @@ def render_chat():
         st.session_state.setdefault(_ak, core.chat_get_analysis(_p, ai_model))
         _ana8[_p] = st.session_state.get(_ak, "")
     _n_missing = sum(1 for _p in _ci if not _ana8[_p].strip())
+
+    persona, persona_sug = (render_persona(_ci, _ana8) if is_persona else (None, False))
+    can_chat = bool(_ci) and (not is_persona or core.persona_ok(persona))
+
+    chat_ana = False
+    _apply_reset("chat_reana")
+    chat_reana = bool(st.session_state.get("chat_reana", False))
+    chat_imgs_send = bool(SAVED.get("chat_send_imgs", False))
     if _ci:
         with st.expander(f"🖼 Bilder im Chat ({len(_ci)}) & Analysen"
                          + (f" – {_n_missing} noch nicht analysiert" if _n_missing else ""), expanded=False):
@@ -1506,27 +1608,35 @@ def render_chat():
             _e1, _e2, _e3 = st.columns(3)
             chat_ana = _e1.button(f"🔍 Bilder analysieren ({_n_missing} offen)", width="stretch",
                                   key="chat_ana")
-            chat_reana = _e2.checkbox("Analysen neu erstellen", value=False, key="chat_reana")
+            chat_reana = _e2.checkbox("Analysen neu erstellen", key="chat_reana",
+                                      help="Gilt nur für die nächste Aktion (wird danach wieder ausgeschaltet).")
             chat_imgs_send = _e3.checkbox("Bilder mitsenden", value=bool(SAVED.get("chat_send_imgs", False)),
                                           key="chat_send_imgs",
                                           help="Schickt die Bilder bei jeder Frage mit (genauer, aber langsamer und "
                                                "bei OpenRouter teurer). Aus: das Modell kennt die Bilder nur über "
                                                "die Analysen.")
             persist(chat_send_imgs=chat_imgs_send)
-    else:
-        chat_ana = chat_reana = False
-        chat_imgs_send = bool(SAVED.get("chat_send_imgs", False))
 
     _hist = st.session_state.chat_hist
     _mem = st.session_state.chat_mem
+    _bot_avatar = "🎭" if is_persona else "assistant"
     with _scroll_box(max(380, int(gallery_h * 0.62)), bottom=True):
         if not _hist:
-            st.caption("Noch keine Nachrichten. Beispiele: 'Beschreib mir die Person.' · 'Welches Outfit wirkt am "
-                       "besten?' · 'Was unterscheidet Bild 2 und Bild 5?' · 'Ich will sie für ein Strandvideo "
-                       "nutzen – welches Bild passt?'")
+            if is_persona:
+                st.caption(f"Noch keine Nachrichten. Schreib {persona['name'] or 'der Persona'} einfach – z. B. "
+                           "'Hey, wie war dein Wochenende?' · 'Wo wurde das Foto am Strand gemacht?' · 'Was machst "
+                           "du beruflich?'")
+            else:
+                st.caption("Noch keine Nachrichten. Beispiele: 'Beschreib mir die Person.' · 'Welches Outfit wirkt am "
+                           "besten?' · 'Was unterscheidet Bild 2 und Bild 5?' · 'Ich will sie für ein Strandvideo "
+                           "nutzen – welches Bild passt?'")
         for _m in _hist:
-            with st.chat_message("user" if _m["role"] == "user" else "assistant"):
-                st.markdown(_m["content"])
+            if _m["role"] == "user":
+                with st.chat_message("user"):
+                    st.markdown(_m["content"])
+            else:
+                with st.chat_message("assistant", avatar=_bot_avatar):
+                    st.markdown(_m["content"])
     if _mem.get("upto"):
         with st.expander(f"🧠 Gedächtnis: {_mem['upto']} ältere Nachrichten zusammengefasst", expanded=False):
             st.caption(f"Die letzten {core.CHAT_WINDOW} Nachrichten gehen wörtlich mit, ältere als diese "
@@ -1537,15 +1647,19 @@ def render_chat():
         st.caption("⚠️ Nicht gesendet – die Nachricht steht wieder im Eingabefeld.")
     with st.form("chat_form", clear_on_submit=True, border=False):
         _txt = st.text_area("Nachricht", key="chat_in", height=90, label_visibility="collapsed",
-                            placeholder="Schreib etwas über die Person …")
-        _s1, _s2 = st.columns([3, 2])
-        chat_send = _s1.form_submit_button("💬 Senden", type="primary", width="stretch",
-                                           disabled=not _ci)
-        chat_op = _s2.form_submit_button("🤔 Deine Meinung?", width="stretch", disabled=not _ci,
-                                         help="Fragt den Bot nach seiner ehrlichen Meinung zur Person.")
+                            placeholder=(f"Schreib {persona['name']} etwas …" if is_persona and persona["name"]
+                                         else "Schreib etwas über die Person …"))
+        if is_persona:
+            chat_send = st.form_submit_button("💬 Senden", type="primary", width="stretch", disabled=not can_chat)
+            chat_op = False
+        else:
+            _s1, _s2 = st.columns([3, 2])
+            chat_send = _s1.form_submit_button("💬 Senden", type="primary", width="stretch", disabled=not can_chat)
+            chat_op = _s2.form_submit_button("🤔 Deine Meinung?", width="stretch", disabled=not can_chat,
+                                             help="Fragt den Bot nach seiner ehrlichen Meinung zur Person.")
     if chat_op:
         _txt, chat_send = (_txt.strip() + "\n\n" if _txt.strip() else "") + core.CHAT_OPINION_ASK, True
-    if (chat_send and _txt.strip()) or chat_ana:
+    if (chat_send and _txt.strip()) or chat_ana or persona_sug:
         _bar8 = st.progress(0.0)
         st.session_state.chat_err = ""
         try:
@@ -1554,19 +1668,25 @@ def render_chat():
                 core.set_progress(_bar8, _n / len(_todo), f"Analysiere {_n + 1}/{len(_todo)}: {Path(_p).name}")
                 _ana8[_p], _ = core.chat_analyze(_p, _ai8, force=chat_reana)
                 st.session_state.pop(_chat_ana_key(_p, ai_model), None)
-            if chat_send and _txt.strip():
+            if chat_reana:
+                _reset_later("chat_reana")
+            if persona_sug:
+                core.set_progress(_bar8, 0.95, "Entwerfe Persona …")
+                st.session_state.persona_about_new = core.persona_suggest(_ci, _ana8, persona, _ai8)
+            elif chat_send and _txt.strip():
                 core.set_progress(_bar8, 0.95, "Warte auf Antwort …")
                 _hist.append({"role": "user", "content": _txt.strip()})
                 try:
                     _hist.append({"role": "assistant", "content": core.chat_reply(
-                        _ci, _ana8, _hist, _ai8, send_images=chat_imgs_send, memory=_mem)})
+                        _ci, _ana8, _hist, _ai8, send_images=chat_imgs_send, memory=_mem,
+                        persona=persona if is_persona else None)})
                 except RuntimeError:
                     _hist.pop()  # Frage nicht verlieren: zurück ins Eingabefeld
                     st.session_state.chat_retry = _txt.strip()
                     raise
                 st.session_state.chat_hist = _hist
                 _cid = st.session_state.setdefault("chat_id", core.datetime.now().strftime("%Y-%m-%d_%H-%M-%S"))
-                core.save_chat(_cid, _ci, _ana8, _hist)
+                core.save_chat(_cid, _ci, _ana8, _hist, persona if is_persona else None)
         except RuntimeError as e:
             st.session_state.chat_err = str(e)
         st.rerun()
@@ -1574,10 +1694,11 @@ def render_chat():
         st.error(st.session_state.chat_err)
     _f1, _f2, _f3 = st.columns(3)
     _f1.button("🆕 Neues Gespräch", on_click=chat_reset_cb, args=(False,), key="chat_new",
-               width="stretch", help="Verlauf leeren, Bilder und Analysen bleiben.")
+               width="stretch", help="Verlauf und Gedächtnis leeren, Bilder, Analysen und Persona bleiben.")
     _f2.button("🧹 Alles leeren", on_click=chat_reset_cb, args=(True,), key="chat_clear",
-               width="stretch", help="Verlauf und Bilder leeren (gespeicherte Analysen bleiben).")
-    _f3.download_button("⬇ Gespräch (.txt)", core.chat_transcript(_ci, _ana8, _hist), key="chat_dl",
+               width="stretch", help="Verlauf und Bilder leeren (gespeicherte Analysen und Persona bleiben).")
+    _f3.download_button("⬇ Gespräch (.txt)",
+                        core.chat_transcript(_ci, _ana8, _hist, persona if is_persona else None), key="chat_dl",
                         file_name=f"chat_{st.session_state.get('chat_id', 'neu')}.txt",
                         width="stretch", disabled=not _hist)
     if st.session_state.get("chat_id"):
@@ -1759,6 +1880,7 @@ def run_album_downloads() -> bool:
                               "new": 0, "skipped": 0, "ok": False, "error": str(e)[:200],
                               "videos": _wv, "images": _wi})
             status.error(f"Fehler bei {src} · {key}: {e}")
+            adopt_gallery()  # bis dahin geladene Dateien trotzdem übernehmen
     return True
 
 
@@ -1790,6 +1912,7 @@ def run_tiktok() -> bool:
                               "target": str(core.resolve_path(out_root) / name), "new": 0, "skipped": 0,
                               "ok": False, "error": str(e)[:200], "videos": True, "images": False})
             status.error(f"Fehler bei @{name}: {e}")
+            adopt_gallery()
     return True
 
 
@@ -1810,15 +1933,23 @@ def run_screenshots() -> None:
                 break
     core.set_progress(bar, 1.0, f"{_done} von {len(_vids)} Videos fertig")
     _dirs = sorted({rel(core.shots_folder(p)) for p in _vids})
+    report = []
+    if _done:
+        report.append(("success", f"Screenshots fertig: {_done} Videos, {_made} Bilder. Ordner: "
+                       + ", ".join(_dirs[:4]) + (" …" if len(_dirs) > 4 else "")
+                       + " – zum Ansehen den 📸-Ordner unter 'Medien laden' anhaken."))
+    else:
+        report.append(("error", "Es wurden keine Screenshots erzeugt."))
+    if _errs:
+        report.append(("warning", "Nicht verarbeitet:\n\n" + "\n".join(f"- {x}" for x in _errs[:10])))
+    if shots_over:  # Einmal-Schalter zurücksetzen; Ergebnis nach dem Neuaufbau anzeigen
+        _reset_later("shots_over")
+        st.session_state.shots_report = report
+        st.rerun()
     with progress_area:
-        if _done:
-            status.success(f"Fertig: {_done} Videos, {_made} Screenshots. Ordner: " + ", ".join(_dirs[:4])
-                           + (" …" if len(_dirs) > 4 else "") + " – zum Ansehen den 📸-Ordner unter "
-                           "'Medien laden' anhaken.")
-        else:
-            status.error("Es wurden keine Screenshots erzeugt.")
-        if _errs:
-            st.warning("Nicht verarbeitet:\n\n" + "\n".join(f"- {x}" for x in _errs[:10]))
+        status.empty()
+        for kind, msg in report:
+            getattr(st, kind)(msg)
 
 
 _shown_live = False
