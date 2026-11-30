@@ -1,5 +1,13 @@
 # Änderungsprotokoll
 
+## 1.8.1-beta (2026-11-30)
+- **Altersprüfungen markiert:** Jede Stelle in `tt_core.py` und `downloader.py`, die das Alter prüft, erzwingt oder dem
+  Modell vorgibt, trägt den Kommentar `age_verfy` (Suche: `age_verfy`). Mindestalter zentral als
+  `PERSONA_MIN_AGE = 18` in `tt_core.py`.
+- Zusätzlich abgesichert: Persona-Vorschlag und Video-Prompt prüfen das Mindestalter jetzt auch selbst in `tt_core.py`
+  (bisher nur über die Oberfläche): Video-Prompts nur für eine gültige Persona ab 18, an das Modell geht nie ein Alter
+  unter 18.
+
 ## 1.8-beta (2026-11-30)
 - **Neu: Videos von der Persona als H3-Ref2Video-Prompt.** Bittest du die Persona im Chat um ein Video von ihr
   („schick mir mal das Video von dir im Einkaufszentrum“ – auch indirekt, sie erkennt es aus dem Zusammenhang), antwortet

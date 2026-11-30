@@ -85,7 +85,7 @@ st.set_page_config(page_title=f"TikTok Downloader v{core.VERSION}", layout="wide
 # Nach einem Update im laufenden Betrieb lädt Streamlit nur diese Datei neu, nicht tt_core.py.
 # Dann passen Versionen nicht zusammen -> klare Anweisung statt Fehlermeldung.
 _disk_version = core._read_version() if hasattr(core, "_read_version") else core.VERSION
-if getattr(core, "CORE_API", 0) < 21:
+if getattr(core, "CORE_API", 0) < 22:
     st.error("⚠️ Die Datei **tt_core.py** ist älter als **downloader.py** – das Update wurde nicht vollständig "
              f"eingespielt. Geladen wurde: `{getattr(core, '__file__', '?')}`. Bitte das Programm schließen und "
              "`tt_core.py` aus dem aktuellen Update bzw. Komplettpaket in genau diesen Ordner kopieren "
@@ -1576,7 +1576,8 @@ def render_persona(ci: list, ana: dict) -> tuple[dict, bool]:
     """Persona-Eingabe. Rückgabe: (Persona, Vorschlag angefordert)."""
     _sp = SAVED.get("persona") if isinstance(SAVED.get("persona"), dict) else {}
     st.session_state.setdefault("persona_name", _sp.get("name", ""))
-    st.session_state.setdefault("persona_age", max(18, int(_sp.get("age") or 25)))
+    # age_verfy: gespeichertes Alter nie unter dem Mindestalter übernehmen
+    st.session_state.setdefault("persona_age", max(core.PERSONA_MIN_AGE, int(_sp.get("age") or 25)))
     st.session_state.setdefault("persona_style", _sp.get("style") if _sp.get("style") in core.PERSONA_STYLES
                                 else core.PERSONA_STYLES[0])
     st.session_state.setdefault("persona_about", _sp.get("about", ""))
@@ -1590,8 +1591,9 @@ def render_persona(ci: list, ana: dict) -> tuple[dict, bool]:
                    "Chat. Änderungen gelten ab der nächsten Nachricht.")
         _p1, _p2 = st.columns([3, 1])
         _p1.text_input("Name", key="persona_name", placeholder="z. B. Justin", on_change=persona_save_cb)
-        _p2.number_input("Alter", 18, 99, key="persona_age", on_change=persona_save_cb,
-                         help="Personas sind immer erwachsen (mindestens 18).")
+        # age_verfy: Eingabe erlaubt nur 18 bis 99
+        _p2.number_input("Alter", core.PERSONA_MIN_AGE, 99, key="persona_age", on_change=persona_save_cb,
+                         help=f"Personas sind immer erwachsen (mindestens {core.PERSONA_MIN_AGE}).")
         st.selectbox("Schreibstil", core.PERSONA_STYLES, key="persona_style", on_change=persona_save_cb)
         st.text_area("Wer ist die Person? (Beruf, Region, Hobbys, Charakter, Art zu reden …)", key="persona_about",
                      height=130, on_change=persona_save_cb,
@@ -1648,6 +1650,7 @@ def render_chat():
     _n_missing = sum(1 for _p in _ci if not _ana8[_p].strip())
 
     persona, persona_sug = (render_persona(_ci, _ana8) if is_persona else (None, False))
+    # age_verfy: Persona-Chat (und damit Video-Prompts) nur mit gültiger, erwachsener Persona
     can_chat = bool(_ci) and (not is_persona or core.persona_ok(persona))
 
     chat_ana = False

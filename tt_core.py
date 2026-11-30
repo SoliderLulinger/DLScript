@@ -50,7 +50,7 @@ def _read_version() -> str:
 
 
 VERSION = _read_version()  # steht in der Datei version.txt im Programmordner
-CORE_API = 21  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
+CORE_API = 22  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
 def _say(msg: str) -> None:
     """Konsolenausgabe, die auch bei exotischer Windows-Codepage nie abstürzt."""
     try:
@@ -1875,6 +1875,7 @@ H3_VID_ROLES = {
     "Person aus dem Video": ("the person visible in the clip (appearance)", "partially_preserved"),
 }
 
+# age_verfy: H3-Prompt – alle Personen als Erwachsene beschreiben, nie Minderjährige erfinden (Regeltext unten)
 H3_RULES_COMMON = """You are an expert prompt writer for the MiniMax H3 video model (used in ComfyUI through the
 DaSiWa MiniMaxH3 Director). You turn the user's IDEA and the attached reference images into ONE finished prompt.
 The target video is ALWAYS exactly 10 seconds long (00:00.000 to 00:10.000).
@@ -2091,6 +2092,7 @@ def _clean_answer(text: str) -> str:
 ANALYSIS_CACHE = H3_PROMPT_DIR / "analysen.json"
 ANALYSIS_FRAMES = 8  # Einzelbilder je Video, wenn das Modell keine ganzen Videos annimmt
 
+# age_verfy: Analyse für H3 – alle Personen als Erwachsene beschreiben, nie Minderjährige erfinden
 ANALYSIS_SYSTEM = """You are a precise visual analyst preparing reference material for a video-generation prompt
 (MiniMax H3, DaSiWa Director). MODE: spicy / uncensored.
 Describe ONLY what is actually visible; never guess names, brands or text you cannot read.
@@ -2444,6 +2446,7 @@ höchstens etwa 180 Wörter, Stichpunkte erlaubt. Halte fest: worüber gesproche
 gefragt oder sich gewünscht hat, welche Meinungen und Einschätzungen der Assistent geäußert hat (mit Bildnummern)
 und was noch offen ist. Keine Bewertung, keine Einleitung, nur die Zusammenfassung."""
 
+# age_verfy: Persona-Chat – "Du bist erwachsen" (Grenzen im Text unten)
 CHAT_PERSONA_SYSTEM = """Du bist {name}, {age} Jahre alt. Du bist eine ERFUNDENE Person – eine Marketing-Persona –
 und schreibst mit dem Nutzer wie in einem privaten Chat.
 Die Fotos, die unten als Analysen beschrieben sind, sind Fotos von DIR: So siehst du aus, das trägst du, dort warst
@@ -2491,6 +2494,7 @@ Videos schicken:
 PERSONA_STYLES = ["locker & freundlich", "frech & witzig", "herzlich & begeistert", "ruhig & nachdenklich",
                   "cool & knapp", "professionell & seriös"]
 
+# age_verfy: Persona-Vorschlag – "Die Person ist erwachsen"
 PERSONA_SUGGEST_SYSTEM = """Du entwirfst eine ERFUNDENE Marketing-Persona, die zu den beschriebenen Fotos passt.
 Schreib auf Deutsch, als Fließtext oder kurze Stichpunkte, höchstens etwa 140 Wörter: Beruf oder Tätigkeit, Region
 (allgemein, keine echte Adresse), Hobbys und Interessen, Persönlichkeit, was sie mag und nicht mag, typische Art zu
@@ -2499,10 +2503,15 @@ Keine sexuellen Inhalte, keine echten Personen, Marken-Accounts oder Kontaktdate
 Einleitung."""
 
 
+PERSONA_MIN_AGE = 18  # age_verfy: Mindestalter jeder Persona
+
+
 def persona_ok(persona: dict | None) -> bool:
     """Persona vollständig genug zum Chatten (Name gesetzt, erwachsen)?"""
     try:
-        return bool(persona and str(persona.get("name", "")).strip() and int(persona.get("age") or 0) >= 18)
+        # age_verfy: Persona nur mit Alter ab 18 zulassen
+        return bool(persona and str(persona.get("name", "")).strip()
+                    and int(persona.get("age") or 0) >= PERSONA_MIN_AGE)
     except (TypeError, ValueError):
         return False
 
@@ -2513,7 +2522,8 @@ def persona_suggest(images: list, analyses: dict, persona: dict, ai: dict) -> st
              if (analyses.get(p) or "").strip()]
     if not lines:
         raise RuntimeError("Erst die Bilder analysieren (oder eine Nachricht senden).")
-    text = (f"NAME: {persona.get('name', '').strip() or '(frei)'}\nALTER: {int(persona.get('age') or 25)}\n"
+    age = max(PERSONA_MIN_AGE, int(persona.get("age") or 25))  # age_verfy: nie unter 18 an das Modell geben
+    text = (f"NAME: {persona.get('name', '').strip() or '(frei)'}\nALTER: {age}\n"
             f"STIL: {persona.get('style', '')}\nBISHERIGE NOTIZEN: {persona.get('about', '').strip() or '(keine)'}\n\n"
             "FOTOS:\n" + "\n\n".join(lines))
     out = ai_chat(ai.get("backend", ""), ai.get("host", ""), ai.get("key", ""), ai.get("model", ""),
@@ -2559,12 +2569,16 @@ def persona_video_prompt(persona: dict, request: dict, images: list, analyses: d
     (keine neuen Analyse-Anfragen). Rückgabe wie build_h3_prompt plus file, mode, scene, fotos."""
     if not images:
         raise RuntimeError("Keine Bilder im Chat.")
+    if not persona_ok(persona):  # age_verfy: Video-Prompt nur für eine gültige, erwachsene Persona
+        raise RuntimeError(f"Persona braucht einen Namen und ein Alter ab {PERSONA_MIN_AGE}.")
     idx = [i for i in request.get("fotos") or [] if 1 <= i <= len(images)] or [1]
     idx = list(dict.fromkeys(idx))[:4]
     pics = [{"path": images[i - 1], "role": "Person (Identität)", "note": "",
              "analysis": (analyses.get(images[i - 1]) or "").strip()} for i in idx]
-    name, age = str(persona.get("name", "")).strip(), int(persona.get("age") or 25)
+    name = str(persona.get("name", "")).strip()
+    age = max(PERSONA_MIN_AGE, int(persona.get("age") or 25))  # age_verfy: nie unter 18
     scene = request.get("scene", "").strip()
+    # age_verfy: Video-Idee nennt die Persona ausdrücklich erwachsen
     idea = (f"Ein kurzes, authentisches Social-Media-Handyvideo von {name} ({age} Jahre, erwachsen, erfundene "
             f"Person), der Person aus den Referenzbildern. Szene: {scene}. "
             f"Anlass: Im Chat wurde geschrieben: '{(user_msg or '').strip()[:300]}'. "
@@ -2638,7 +2652,7 @@ def chat_system(images: list, analyses: dict, summary: str = "", persona: dict |
         summ = (f"\n\nBISHERIGES GESPRÄCH (Zusammenfassung älterer Nachrichten):\n{summary.strip()}"
                 if (summary or "").strip() else "")
         return CHAT_PERSONA_SYSTEM.format(
-            name=str(persona["name"]).strip(), age=int(persona["age"]),
+            name=str(persona["name"]).strip(), age=int(persona["age"]),  # age_verfy: per persona_ok geprüft
             about=(persona.get("about") or "").strip() or "(keine weiteren Angaben – bleib allgemein und stimmig "
                                                           "zu deinen Fotos)",
             style=persona.get("style") or PERSONA_STYLES[0], video_rules=PERSONA_VIDEO_RULES if videos else "",
