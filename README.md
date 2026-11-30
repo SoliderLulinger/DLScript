@@ -1,4 +1,4 @@
-# TikTok Downloader (Version 1.7-beta)
+# TikTok Downloader (Version 1.8-beta)
 
 Lädt Videos von TikTok-Accounts (yt-dlp) sowie Alben und Suchen von Cyberdrop, Turbo, Bunkr
 und Gelbooru (gallery-dl) herunter, zeigt sie in einer Galerie und lässt dich sie selbst mit
@@ -106,6 +106,13 @@ der App ändern. Das Tool legt keine Protokoll- oder Log-Dateien an.
     entwerfen lassen. Die analysierten Bilder gelten als ihre eigenen Fotos; sie schreibt in der Ich-Form wie in einem
     privaten Chat. Grenzen: immer erwachsen, keine sexuellen Inhalte, gibt sich nicht als echte Person aus, und auf
     die ernst gemeinte Frage "Bist du eine KI?" antwortet sie ehrlich. Die Persona wird gespeichert.
+  - **Videos von der Persona:** Bittest du sie um ein Video von ihr ("schick mir mal das Video von dir im
+    Einkaufszentrum", auch indirekt: "und jetzt eins vom Strand?") oder klickst "🎬 Video wünschen", antwortet sie wie
+    beim Verschicken, und unter ihrer Nachricht erscheint eine Video-Karte: Szene, die passenden Fotos als
+    Referenzen in DaSiWa-Reihenfolge (`<Picture 1>` …) und ein fertiger **H3-Ref2Video-Prompt** zum Kopieren,
+    Herunterladen oder "➡ In H3-Prompt öffnen". Gespeichert in `h3_prompts/`. Einstellbar im Persona-Bereich: an/aus,
+    "Spricht in die Kamera", "Hintergrundmusik". Die Bildanalysen aus dem Chat werden wiederverwendet (keine
+    zusätzlichen Analysen); nur alltagstaugliche, nicht-sexuelle Szenen.
   - Ein Wechsel des Modus beginnt ein neues Gespräch.
 - Der Chat geht auf deine jeweils letzte Nachricht ein und kennt den Verlauf: Die letzten 16 Nachrichten gehen
   wörtlich mit, ältere werden automatisch zu einem kurzen **Gedächtnis** zusammengefasst (unter dem Gespräch

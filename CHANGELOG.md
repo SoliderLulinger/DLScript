@@ -1,5 +1,19 @@
 # Änderungsprotokoll
 
+## 1.8-beta (2026-11-30)
+- **Neu: Videos von der Persona als H3-Ref2Video-Prompt.** Bittest du die Persona im Chat um ein Video von ihr
+  („schick mir mal das Video von dir im Einkaufszentrum“ – auch indirekt, sie erkennt es aus dem Zusammenhang), antwortet
+  sie in ihrer Rolle wie beim Verschicken. Darunter erscheint eine Video-Karte mit der Szene, den passenden Fotos als
+  Referenzen (die Persona wählt sie selbst, z. B. das Foto mit dem passenden Look; höchstens 4, Rolle Identität) in
+  DaSiWa-Reihenfolge und dem fertigen MiniMax-H3-Ref2Video-Prompt zum Kopieren, als .txt oder per „➡ In H3-Prompt öffnen“
+  im Reiter 🤖 KI. Gespeichert wie jeder H3-Prompt in `h3_prompts/` (mit Referenz-Reihenfolge).
+- Neuer Knopf „🎬 Video wünschen“ (schickt deine Nachricht als Video-Wunsch, ohne Text: „Schick mir mal ein Video von
+  dir“). Im Persona-Bereich: Video-Wünsche an/aus, „Spricht in die Kamera“ (kurzer Satz auf Deutsch), „Hintergrundmusik“.
+- Die Persona weiß im weiteren Gespräch, welches Video sie geschickt hat (auch im Gedächtnis). Die Chat-Analysen der
+  Bilder werden für den Prompt wiederverwendet – keine zusätzlichen Analyse-Anfragen. Nur alltagstaugliche,
+  nicht-sexuelle Szenen. Schlägt der Prompt fehl, bleibt die Antwort stehen und ein Hinweis erscheint darunter.
+- Das Gesprächsprotokoll (.txt) enthält die Video-Prompts samt Referenzen.
+
 ## 1.7-beta (2026-11-30)
 - **Neu: Persona im Chat.** Umschalter „Mit wem schreibst du?“: 🤖 Assistent (spricht über die Person) oder
   🎭 Persona – eine erfundene Person hinter den Bildern, z. B. für Marketing. Name, Alter (ab 18), Schreibstil und

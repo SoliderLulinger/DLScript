@@ -85,7 +85,7 @@ st.set_page_config(page_title=f"TikTok Downloader v{core.VERSION}", layout="wide
 # Nach einem Update im laufenden Betrieb lädt Streamlit nur diese Datei neu, nicht tt_core.py.
 # Dann passen Versionen nicht zusammen -> klare Anweisung statt Fehlermeldung.
 _disk_version = core._read_version() if hasattr(core, "_read_version") else core.VERSION
-if getattr(core, "CORE_API", 0) < 20:
+if getattr(core, "CORE_API", 0) < 21:
     st.error("⚠️ Die Datei **tt_core.py** ist älter als **downloader.py** – das Update wurde nicht vollständig "
              f"eingespielt. Geladen wurde: `{getattr(core, '__file__', '?')}`. Bitte das Programm schließen und "
              "`tt_core.py` aus dem aktuellen Update bzw. Komplettpaket in genau diesen Ordner kopieren "
@@ -1515,6 +1515,56 @@ def persona_save_cb():
                      "about": st.session_state.get("persona_about", "").strip()})
 
 
+def persona_video_opts() -> dict:
+    return {"on": bool(st.session_state.get("persona_vid_on", True)),
+            "speak": bool(st.session_state.get("persona_vid_speak", True)),
+            "music": bool(st.session_state.get("persona_vid_music", False))}
+
+
+def persona_video_save_cb():
+    persist(persona_video=persona_video_opts())
+
+
+def video_to_h3_cb(idx: int):
+    """'In H3-Prompt öffnen': den Video-Prompt einer Chat-Nachricht im Bereich 🤖 KI → H3-Prompt zeigen."""
+    hist = st.session_state.chat_hist
+    if 0 <= idx < len(hist) and hist[idx].get("video"):
+        v = hist[idx]["video"]
+        st.session_state.h3_result = {"prompt": v["prompt"], "warnings": v.get("warnings", []),
+                                      "refs": v.get("refs", []), "file": v.get("file", ""),
+                                      "analyses": [], "mode": "ref"}
+        st.session_state.pop("h3_out", None)
+        st.session_state.h3_out_new = v["prompt"]
+        _toast("Im Reiter '🤖 KI → H3-Prompt' unter 'Ergebnis' geöffnet.", "🎬")
+
+
+def render_video_card(v: dict, idx: int):
+    """Video aus dem Persona-Chat: Szene, Referenzen in DaSiWa-Reihenfolge, Prompt zum Kopieren."""
+    with st.container(border=True):
+        st.markdown(f"🎬 **Video:** {v.get('scene', '')}")
+        refs = v.get("refs", [])
+        if refs:
+            _cols = st.columns(max(4, len(refs)))
+            for _c, (lab, pth) in zip(_cols, refs):
+                with _c:
+                    if Path(pth).is_file():
+                        st.image(pth, width="stretch")
+                    st.caption(f"`{lab}`")
+        with st.expander("H3-Prompt (Ref2Video) anzeigen & kopieren", expanded=False):
+            st.code(v.get("prompt", ""), language=None, wrap_lines=True)
+            st.caption("In DaSiWa (MiniMaxH3 Director, Ref2Video) die Bilder in der Reihenfolge oben laden, dann "
+                       "diesen Prompt einfügen. Kopieren: Symbol oben rechts im Feld.")
+        for w in v.get("warnings", [])[:4]:
+            st.caption(f"⚠️ {w}")
+        _a, _b = st.columns(2)
+        _a.download_button("⬇ Prompt (.txt)", v.get("prompt", ""), key=f"vid_dl::{idx}",
+                           file_name=Path(v.get("file") or "video_prompt.txt").name, width="stretch")
+        _b.button("➡ In H3-Prompt öffnen", key=f"vid_h3::{idx}", on_click=video_to_h3_cb, args=(idx,),
+                  width="stretch", help="Zeigt den Prompt im Reiter '🤖 KI → H3-Prompt' zum Bearbeiten.")
+        if v.get("file"):
+            st.caption(f"Gespeichert: {rel(v['file'])} (+ Referenz-Reihenfolge)")
+
+
 def current_persona() -> dict:
     return {"name": st.session_state.get("persona_name", "").strip(),
             "age": int(st.session_state.get("persona_age", 25)),
@@ -1551,6 +1601,21 @@ def render_persona(ci: list, ana: dict) -> tuple[dict, bool]:
                         disabled=not ci,
                         help="Das Modell entwirft Beruf, Hobbys und Charakter passend zu den analysierten Bildern "
                              "(Name, Alter und deine Notizen werden berücksichtigt). Ersetzt den Text oben.")
+        st.markdown("**🎬 Videos von der Persona**")
+        _sv = SAVED.get("persona_video") if isinstance(SAVED.get("persona_video"), dict) else {}
+        st.session_state.setdefault("persona_vid_on", bool(_sv.get("on", True)))
+        st.session_state.setdefault("persona_vid_speak", bool(_sv.get("speak", True)))
+        st.session_state.setdefault("persona_vid_music", bool(_sv.get("music", False)))
+        st.checkbox("Video-Wünsche erkennen und als H3-Ref2Video-Prompt erstellen", key="persona_vid_on",
+                    on_change=persona_video_save_cb,
+                    help="Bittest du die Persona um ein Video von ihr ('schick mir mal das Video vom "
+                         "Einkaufszentrum'), antwortet sie wie beim Verschicken, und darunter erscheint ein fertiger "
+                         "H3-Prompt mit ihren Fotos als Referenz. Nutzt das Modell aus '🤖 KI'.")
+        _v1, _v2 = st.columns(2)
+        _v1.checkbox("Spricht in die Kamera", key="persona_vid_speak", on_change=persona_video_save_cb,
+                     disabled=not st.session_state.persona_vid_on)
+        _v2.checkbox("Hintergrundmusik", key="persona_vid_music", on_change=persona_video_save_cb,
+                     disabled=not st.session_state.persona_vid_on)
         if not p["name"]:
             st.warning("Bitte einen Namen eintragen – ohne Namen kann die Persona nicht schreiben.")
     return current_persona(), sug
@@ -1630,13 +1695,17 @@ def render_chat():
                 st.caption("Noch keine Nachrichten. Beispiele: 'Beschreib mir die Person.' · 'Welches Outfit wirkt am "
                            "besten?' · 'Was unterscheidet Bild 2 und Bild 5?' · 'Ich will sie für ein Strandvideo "
                            "nutzen – welches Bild passt?'")
-        for _m in _hist:
+        for _mi, _m in enumerate(_hist):
             if _m["role"] == "user":
                 with st.chat_message("user"):
                     st.markdown(_m["content"])
             else:
                 with st.chat_message("assistant", avatar=_bot_avatar):
                     st.markdown(_m["content"])
+                    if _m.get("video"):
+                        render_video_card(_m["video"], _mi)
+                    if _m.get("video_err"):
+                        st.caption(f"⚠️ Video-Prompt nicht erstellt: {_m['video_err']}")
     if _mem.get("upto"):
         with st.expander(f"🧠 Gedächtnis: {_mem['upto']} ältere Nachrichten zusammengefasst", expanded=False):
             st.caption(f"Die letzten {core.CHAT_WINDOW} Nachrichten gehen wörtlich mit, ältere als diese "
@@ -1649,8 +1718,15 @@ def render_chat():
         _txt = st.text_area("Nachricht", key="chat_in", height=90, label_visibility="collapsed",
                             placeholder=(f"Schreib {persona['name']} etwas …" if is_persona and persona["name"]
                                          else "Schreib etwas über die Person …"))
+        chat_vid = False
         if is_persona:
-            chat_send = st.form_submit_button("💬 Senden", type="primary", width="stretch", disabled=not can_chat)
+            _s1, _s2 = st.columns([3, 2])
+            chat_send = _s1.form_submit_button("💬 Senden", type="primary", width="stretch", disabled=not can_chat)
+            chat_vid = _s2.form_submit_button("🎬 Video wünschen", width="stretch",
+                                              disabled=not can_chat or not persona_video_opts()["on"],
+                                              help="Schickt deine Nachricht (oder ohne Text: 'Schick mir mal ein "
+                                                   "Video von dir') – die Persona schickt ein Video, dazu entsteht "
+                                                   "der H3-Prompt. Tipp: Ort/Situation dazuschreiben.")
             chat_op = False
         else:
             _s1, _s2 = st.columns([3, 2])
@@ -1659,6 +1735,8 @@ def render_chat():
                                              help="Fragt den Bot nach seiner ehrlichen Meinung zur Person.")
     if chat_op:
         _txt, chat_send = (_txt.strip() + "\n\n" if _txt.strip() else "") + core.CHAT_OPINION_ASK, True
+    if chat_vid:
+        _txt, chat_send = (_txt.strip() or "Schick mir mal ein Video von dir 😊"), True
     if (chat_send and _txt.strip()) or chat_ana or persona_sug:
         _bar8 = st.progress(0.0)
         st.session_state.chat_err = ""
@@ -1676,14 +1754,28 @@ def render_chat():
             elif chat_send and _txt.strip():
                 core.set_progress(_bar8, 0.95, "Warte auf Antwort …")
                 _hist.append({"role": "user", "content": _txt.strip()})
+                _vopt = persona_video_opts()
+                _videos = is_persona and _vopt["on"]
                 try:
-                    _hist.append({"role": "assistant", "content": core.chat_reply(
-                        _ci, _ana8, _hist, _ai8, send_images=chat_imgs_send, memory=_mem,
-                        persona=persona if is_persona else None)})
+                    _ans = core.chat_reply(_ci, _ana8, _hist, _ai8, send_images=chat_imgs_send, memory=_mem,
+                                           persona=persona if is_persona else None, videos=_videos)
                 except RuntimeError:
                     _hist.pop()  # Frage nicht verlieren: zurück ins Eingabefeld
                     st.session_state.chat_retry = _txt.strip()
                     raise
+                _ans, _vreq = core.parse_video_request(_ans)
+                _msg = {"role": "assistant", "content": _ans or "🎬"}
+                if _vreq and _videos:
+                    core.set_progress(_bar8, 0.97, f"Erstelle Video-Prompt: {_vreq['scene'][:60]} …")
+                    try:
+                        _v = core.persona_video_prompt(persona, _vreq, _ci, _ana8, _txt.strip(), _ai8,
+                                                       speak=_vopt["speak"], music=_vopt["music"],
+                                                       send_images=bool(SAVED.get("h3_imgs", True)))
+                        _msg["video"] = {k: _v[k] for k in ("scene", "prompt", "refs", "file", "warnings", "fotos")}
+                    except RuntimeError as _ve:
+                        _msg["video"] = None
+                        _msg["video_err"] = str(_ve)[:300]
+                _hist.append(_msg)
                 st.session_state.chat_hist = _hist
                 _cid = st.session_state.setdefault("chat_id", core.datetime.now().strftime("%Y-%m-%d_%H-%M-%S"))
                 core.save_chat(_cid, _ci, _ana8, _hist, persona if is_persona else None)

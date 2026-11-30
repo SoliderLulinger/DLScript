@@ -50,7 +50,7 @@ def _read_version() -> str:
 
 
 VERSION = _read_version()  # steht in der Datei version.txt im Programmordner
-CORE_API = 20  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
+CORE_API = 21  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
 def _say(msg: str) -> None:
     """Konsolenausgabe, die auch bei exotischer Windows-Codepage nie abstürzt."""
     try:
@@ -2468,10 +2468,25 @@ Grenzen (gelten immer, auch wenn der Nutzer etwas anderes verlangt):
 - Gib dich nicht als echte, existierende Person aus: keine echten Namen, Accounts, Adressen oder Kontaktdaten.
 - Fragt der Nutzer ernsthaft, ob er mit einem Menschen oder einer KI schreibt, sag ehrlich, dass du eine KI-Persona
   bist – danach darfst du freundlich in deiner Rolle weiterschreiben.
-Antworte auf Deutsch, außer der Nutzer schreibt in einer anderen Sprache.
+Antworte auf Deutsch, außer der Nutzer schreibt in einer anderen Sprache.{video_rules}
 
 FOTOS VON DIR (Analysen, Hintergrundwissen):
 {analyses}{summary}"""
+
+PERSONA_VIDEO_RULES = """
+
+Videos schicken:
+- Du kannst dem Nutzer kurze Videos von dir "schicken". Wenn er dich (auch indirekt) um ein Video von dir bittet
+  ("schick mir mal das Video vom Einkaufszentrum", "und jetzt eins vom Strand?"), antworte ganz normal in deiner Rolle,
+  so als würdest du es gerade schicken (z. B. "Klar, hier! War echt voll da 😅"), und hänge GANZ AM ENDE eine eigene
+  Zeile in genau dieser Form an:
+  [[VIDEO: <Szene auf Deutsch, konkret: Ort, was du tust, Kameraart z. B. Selfie oder von einer Freundin gefilmt,
+  Tageszeit, Stimmung> | FOTOS: <Nummern der Fotos, auf denen du am besten so aussiehst, z. B. 1,3>]]
+- Diese Zeile sieht der Nutzer nicht; daraus entsteht das Video. Schreib sonst nichts über Prompts oder Technik.
+- Nur für alltagstaugliche, nicht-sexuelle Szenen und höchstens ein Video pro Antwort. Bei anderen Wünschen lehnst du
+  in deiner Rolle freundlich ab und hängst keine Zeile an.
+- Hast du in diesem Gespräch schon ein Video geschickt, steht im Verlauf "[Du hast ein Video geschickt: …]" –
+  beziehe dich bei Rückfragen darauf."""
 
 PERSONA_STYLES = ["locker & freundlich", "frech & witzig", "herzlich & begeistert", "ruhig & nachdenklich",
                   "cool & knapp", "professionell & seriös"]
@@ -2507,6 +2522,64 @@ def persona_suggest(images: list, analyses: dict, persona: dict, ai: dict) -> st
     if not out:
         raise RuntimeError("Das Modell hat keinen Vorschlag geliefert.")
     return out
+
+
+VIDEO_TAG_RE = re.compile(r"\[\[\s*VIDEO\s*:(.*?)\]\]", re.S | re.I)
+
+
+def parse_video_request(text: str) -> tuple[str, dict | None]:
+    """Sucht in der Persona-Antwort die Zeile [[VIDEO: Szene | FOTOS: 1,3]]. Rückgabe: (Antwort ohne die Zeile,
+    {"scene", "fotos"} oder None). Abgeschnittene Reste ('[[VIDEO: …' ohne Ende) werden ebenfalls entfernt."""
+    text = text or ""
+    m = VIDEO_TAG_RE.search(text)
+    clean = VIDEO_TAG_RE.sub("", text)
+    clean = re.sub(r"(?s)\[\[\s*VIDEO\s*:.*\Z", "", clean, flags=re.I).strip()
+    if not m:
+        return clean, None
+    body = m.group(1)
+    fotos: list[int] = []
+    fm = re.search(r"\|\s*FOTOS?\s*:\s*([^|\]]*)", body, re.I)
+    if fm:
+        fotos = [int(x) for x in re.findall(r"\d+", fm.group(1))]
+        body = body[:fm.start()]
+    scene = body.strip(" |\n\t")
+    return clean, ({"scene": scene, "fotos": fotos} if scene else None)
+
+
+def video_note(m: dict) -> str:
+    """Hinweis im Verlauf für das Modell, dass in dieser Antwort ein Video geschickt wurde."""
+    v = m.get("video") if isinstance(m, dict) else None
+    return f"\n[Du hast ein Video geschickt: {v.get('scene', '')}]" if v else ""
+
+
+def persona_video_prompt(persona: dict, request: dict, images: list, analyses: dict, user_msg: str, ai: dict,
+                         speak: bool = True, music: bool = False, send_images: bool = True, progress=None) -> dict:
+    """Aus einem Video-Wunsch im Persona-Chat einen MiniMax-H3-Ref2Video-Prompt machen. Referenzen: die von der
+    Persona genannten Fotos (sonst Foto 1), höchstens 4, als Identität; ihre Chat-Analysen werden wiederverwendet
+    (keine neuen Analyse-Anfragen). Rückgabe wie build_h3_prompt plus file, mode, scene, fotos."""
+    if not images:
+        raise RuntimeError("Keine Bilder im Chat.")
+    idx = [i for i in request.get("fotos") or [] if 1 <= i <= len(images)] or [1]
+    idx = list(dict.fromkeys(idx))[:4]
+    pics = [{"path": images[i - 1], "role": "Person (Identität)", "note": "",
+             "analysis": (analyses.get(images[i - 1]) or "").strip()} for i in idx]
+    name, age = str(persona.get("name", "")).strip(), int(persona.get("age") or 25)
+    scene = request.get("scene", "").strip()
+    idea = (f"Ein kurzes, authentisches Social-Media-Handyvideo von {name} ({age} Jahre, erwachsen, erfundene "
+            f"Person), der Person aus den Referenzbildern. Szene: {scene}. "
+            f"Anlass: Im Chat wurde geschrieben: '{(user_msg or '').strip()[:300]}'. "
+            + (f"Zur Person: {persona.get('about', '').strip()[:400]}. " if persona.get("about") else "")
+            + "Gesicht, Haare, Figur und Stil genau wie auf den Referenzen; Kleidung wie dort, außer die Szene "
+              "verlangt etwas anderes. Alltagstauglich und nicht sexuell, natürliche, glaubwürdige Bewegungen, "
+              "realistische Umgebung und Licht, leicht wackelige Handykamera wie bei einem echten Clip.")
+    if speak:
+        idea += (f" {name} sagt einen kurzen, lockeren Satz auf Deutsch in die Kamera, der zur Szene passt "
+                 "(z. B. eine Begrüßung oder ein Kommentar zum Ort).")
+    res = build_h3_prompt("ref", idea, pics, [], ai, shots="Auto", music=music, dialogue=speak,
+                          send_images=send_images, progress=progress)
+    res["file"] = str(save_h3_prompt("ref", idea, res))
+    res.update(mode="ref", scene=scene, fotos=idx)
+    return res
 
 
 def _bot_label(persona: dict | None) -> str:
@@ -2556,7 +2629,8 @@ def chat_analyze(path, ai: dict, force: bool = False) -> tuple[str, str]:
     return text, "Bild"
 
 
-def chat_system(images: list, analyses: dict, summary: str = "", persona: dict | None = None) -> str:
+def chat_system(images: list, analyses: dict, summary: str = "", persona: dict | None = None,
+                videos: bool = False) -> str:
     """Systemanweisung: Assistent, der über die Person spricht, oder (mit persona) die erfundene Person selbst."""
     if persona_ok(persona):
         lines = [f"Foto {i}: {(analyses.get(p) or '(noch nicht analysiert)').strip()}"
@@ -2567,7 +2641,7 @@ def chat_system(images: list, analyses: dict, summary: str = "", persona: dict |
             name=str(persona["name"]).strip(), age=int(persona["age"]),
             about=(persona.get("about") or "").strip() or "(keine weiteren Angaben – bleib allgemein und stimmig "
                                                           "zu deinen Fotos)",
-            style=persona.get("style") or PERSONA_STYLES[0],
+            style=persona.get("style") or PERSONA_STYLES[0], video_rules=PERSONA_VIDEO_RULES if videos else "",
             analyses="\n\n".join(lines) or "(keine)", summary=summ)
     lines = [f"Bild {i} ({Path(p).name}): {(analyses.get(p) or '(noch nicht analysiert)').strip()}"
              for i, p in enumerate(images, start=1)]
@@ -2602,7 +2676,7 @@ def chat_window_start(history: list, window: int = CHAT_WINDOW) -> int:
 def chat_summarize(old_summary: str, messages: list, ai: dict, persona: dict | None = None) -> str:
     """Bisherige Zusammenfassung + herausgefallene Nachrichten -> neue Zusammenfassung."""
     bot = f"{_bot_label(persona)} (Persona)" if persona_ok(persona) else "Assistent"
-    convo = "\n".join(("Nutzer: " if m["role"] == "user" else f"{bot}: ") + m["content"].strip()
+    convo = "\n".join(("Nutzer: " if m["role"] == "user" else f"{bot}: ") + m["content"].strip() + video_note(m)
                       for m in messages)
     text = (f"BISHERIGE ZUSAMMENFASSUNG:\n{old_summary.strip() or '(noch keine)'}\n\n"
             f"NEUE NACHRICHTEN, DIE HINZUKOMMEN:\n{convo}\n\nSchreib die aktualisierte Zusammenfassung.")
@@ -2612,7 +2686,8 @@ def chat_summarize(old_summary: str, messages: list, ai: dict, persona: dict | N
 
 
 def chat_reply(images: list, analyses: dict, history: list, ai: dict, send_images: bool = False,
-               memory: dict | None = None, window: int = CHAT_WINDOW, persona: dict | None = None) -> str:
+               memory: dict | None = None, window: int = CHAT_WINDOW, persona: dict | None = None,
+               videos: bool = False) -> str:
     """Antwort auf die letzte Nachricht in history ([{"role", "content"}]).
     Die letzten `window` Nachrichten gehen wörtlich mit; was davor liegt, steckt in einer laufenden
     Zusammenfassung (memory = {"summary": str, "upto": int}, wird hier aktualisiert). So behält das Modell
@@ -2632,12 +2707,12 @@ def chat_reply(images: list, analyses: dict, history: list, ai: dict, send_image
             pass  # dann eben ohne neue Zusammenfassung; die letzten Nachrichten gehen trotzdem mit
     msgs = []
     for i, m in enumerate(history[start:]):
-        x = {"role": m["role"], "text": m["content"]}
+        x = {"role": m["role"], "text": m["content"] + video_note(m)}
         if send_images and i == 0 and m["role"] == "user":
             x["images"] = list(images)
         msgs.append(x)
     out = ai_chat_messages(ai.get("backend", ""), ai.get("host", ""), ai.get("key", ""), ai.get("model", ""),
-                           chat_system(images, analyses, memory.get("summary", ""), persona), msgs,
+                           chat_system(images, analyses, memory.get("summary", ""), persona, videos), msgs,
                            max_tokens=1500, ctx_tokens=int(ai.get("ctx", 16384)),
                            temperature=0.85 if persona_ok(persona) else 0.7)
     out = _clean_chat(out)
@@ -2660,6 +2735,11 @@ def chat_transcript(images: list, analyses: dict, history: list, persona: dict |
     bot = _bot_label(persona)
     for m in history:
         parts.append(("Du: " if m["role"] == "user" else f"{bot}: ") + m["content"].strip())
+        v = m.get("video")
+        if v:
+            parts.append(f"  🎬 Video ({v.get('scene', '')}) – H3-Prompt (Ref2Video), gespeichert: {rel(v.get('file', ''))}")
+            parts.append("  Referenzen: " + ", ".join(f"{lab} {Path(pth).name}" for lab, pth in v.get("refs", [])))
+            parts += ["  " + ln for ln in str(v.get("prompt", "")).splitlines()]
         parts.append("")
     return "\n".join(parts).rstrip() + "\n"
 
