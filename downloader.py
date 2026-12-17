@@ -1,65 +1,40 @@
 """
 TikTok Downloader – Oberfläche (Streamlit)
 ==========================================
-Die gesamte Logik steckt in tt_core.py (liegt im selben Ordner).
+Die Logik steckt in tt_core.py (Downloads, Markierungen), tt_jobs.py (Warteschlange),
+tt_channels.py (Meine TikTok-Kanäle) und tt_extra.py (Aufräumen, Duplikate, Statistik, Abos),
+tt_style.py (Aussehen). Alle Dateien liegen im selben Ordner.
 
 Aufbau:
-  Links (Reiter):  ⬇ Download   – Quelle, Zielordner, TikTok-Cookies, Gelbooru-Preload, Download-Verlauf
-                   🗂 Medien     – Medien laden, Screenshots aus Videos, Metadaten
-  Rechts:          🖼 Galerie    – Videos und Bilder auf Seiten zu je 50, mit eigenen Markierungen (👍 👎 ⭐)
+  Links:   laufende Aufträge, darunter die Reiter
+           ⬇ Download   – Quelle, Ziel, Start; Einstellungen, TikTok-Anmeldung, Gelbooru-Preload, Verlauf
+           🔔 Neues      – Meine TikTok-Kanäle und Abos: nur laden, was dazugekommen ist
+           🗂 Medien     – Medien laden, Screenshots aus Videos, Metadaten
+           🧹 Aufräumen  – nach Bewertung aussortieren/kopieren/verschieben, Duplikate, Statistik
+  Rechts:  🖼 Galerie, ⚡ Schnell-Bewertung, Kanal-Liste oder Duplikat-Vergleich
 
 Start:  python -m streamlit run downloader.py   (oder start_downloader.bat / .sh)
 """
 
 from __future__ import annotations
 
+import csv
+import io
+import json
 import re
 import sys
 from pathlib import Path
-
-import json
 
 import streamlit as st
 import streamlit.components.v1 as components
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tt_channels as chan  # noqa: E402
 import tt_core as core  # noqa: E402
+import tt_extra as extra  # noqa: E402
+import tt_jobs as jobs  # noqa: E402
+import tt_style as style  # noqa: E402
 from tt_core import SAVED, persist, rel, resolve_path  # noqa: E402
-
-DARK_THEME = (
-    '[theme]\n'
-    'base = "dark"\n'
-    'primaryColor = "#7c5cff"\n'
-    'backgroundColor = "#0b0f1a"\n'
-    'secondaryBackgroundColor = "#141a2b"\n'
-    'textColor = "#e6e8ef"\n'
-    'font = "sans serif"\n'
-)
-
-
-DARK_EXTRA = r"""
-    .stApp { background:
-        radial-gradient(900px 500px at 8% -5%, rgba(124,92,255,.22), transparent 60%),
-        radial-gradient(800px 500px at 95% 0%, rgba(59,130,246,.18), transparent 60%),
-        radial-gradient(700px 500px at 50% 110%, rgba(236,72,153,.10), transparent 60%),
-        #0b0f1a; background-attachment: fixed; }
-    header[data-testid="stHeader"] { background:transparent; }
-    section[data-testid="stSidebar"] { background:rgba(20,26,43,.85); backdrop-filter:blur(14px); }
-    .stButton > button, .stDownloadButton > button { border-radius:12px; font-weight:600; color:#e6e8ef;
-        background:rgba(255,255,255,.06); border:1px solid var(--tt-line);
-        transition:transform .08s ease, box-shadow .15s ease, border-color .15s ease; }
-    div[data-baseweb="input"], div[data-baseweb="textarea"], div[data-baseweb="select"] > div {
-        border-radius:12px !important; background:rgba(255,255,255,.05) !important;
-        border:1px solid var(--tt-line) !important; }
-    div[data-baseweb="input"]:focus-within, div[data-baseweb="textarea"]:focus-within {
-        border-color:var(--tt-accent) !important; box-shadow:0 0 0 3px rgba(124,92,255,.25); }
-    div[data-baseweb="input"] input, div[data-baseweb="textarea"] textarea,
-    div[data-baseweb="select"] input { background:transparent !important; }
-    div[data-baseweb="select"] { color:#e6e8ef; }
-    div[data-testid="stNumberInput"] button { background:rgba(255,255,255,.06) !important; color:#e6e8ef !important; }
-    .tt-flow span { color:#cbd5e1; }
-"""
-
 
 def ensure_theme():
     """Schreibt das dunkle Design in .streamlit/config.toml (greift ab dem naechsten Start).
@@ -72,7 +47,7 @@ def ensure_theme():
         cfg.parent.mkdir(exist_ok=True)
         old = cfg.read_text(encoding="utf-8") if cfg.exists() else "[browser]\ngatherUsageStats = false\n"
         rest = re.sub(r"(?ms)^\[theme\].*?(?=^\[|\Z)", "", old).rstrip() + "\n\n"
-        cfg.write_text(rest + DARK_THEME, encoding="utf-8")
+        cfg.write_text(rest + style.DARK_THEME, encoding="utf-8")
         return True
     except Exception:
         return False
@@ -83,7 +58,7 @@ st.set_page_config(page_title=f"TikTok Downloader v{core.VERSION}", layout="wide
 # Nach einem Update im laufenden Betrieb lädt Streamlit nur diese Datei neu, nicht tt_core.py.
 # Dann passen Versionen nicht zusammen -> klare Anweisung statt Fehlermeldung.
 _disk_version = core._read_version() if hasattr(core, "_read_version") else core.VERSION
-if getattr(core, "CORE_API", 0) < 23:
+if getattr(core, "CORE_API", 0) < 27:
     st.error("⚠️ Die Datei **tt_core.py** ist älter als **downloader.py** – das Update wurde nicht vollständig "
              f"eingespielt. Geladen wurde: `{getattr(core, '__file__', '?')}`. Bitte das Programm schließen und "
              "`tt_core.py` aus dem aktuellen Update bzw. Komplettpaket in genau diesen Ordner kopieren "
@@ -102,127 +77,11 @@ if _disk_version != core.VERSION:
              "starten**: Konsolenfenster schließen und start_downloader.bat erneut ausführen.")
     st.stop()
 
-# Videos nur laden/abspielen, solange sie im sichtbaren Bereich sind (Lazy Loading).
-# Der Code wird in die Hauptseite eingehängt und beobachtet alle <video>-Elemente:
-# außerhalb des Sichtfelds wird die Quelle entfernt (Laden stoppt), beim Zurückscrollen
-# wieder gesetzt und das Video startet.
-LAZY_VIDEO_JS = """
-(function () {
-  if (window.__lazyVideoInit) return;
-  window.__lazyVideoInit = true;
-  var io = new IntersectionObserver(function (entries) {
-    entries.forEach(function (e) {
-      var v = e.target;
-      if (e.isIntersecting) {
-        if (!v.getAttribute('src') && v.dataset.lazySrc) {
-          v.setAttribute('src', v.dataset.lazySrc);
-          v.load();
-        }
-        if (v.hasAttribute('autoplay') || v.autoplay) {
-          var p = v.play();
-          if (p && p.catch) p.catch(function () {});
-        }
-      } else {
-        v.pause();
-        var src = v.getAttribute('src');
-        if (src) {
-          v.dataset.lazySrc = src;
-          v.removeAttribute('src');
-          v.load();
-        }
-      }
-    });
-  }, { rootMargin: '150px 0px', threshold: 0.01 });
-  function attach(v) {
-    if (v.__lazy) return;
-    v.__lazy = true;
-    v.preload = 'none';
-    io.observe(v);
-  }
-  function scan(root) {
-    if (root.querySelectorAll) root.querySelectorAll('video').forEach(attach);
-  }
-  scan(document);
-  new MutationObserver(function (muts) {
-    muts.forEach(function (m) {
-      m.addedNodes.forEach(function (n) {
-        if (n.nodeType !== 1) return;
-        if (n.tagName === 'VIDEO') attach(n); else scan(n);
-      });
-    });
-  }).observe(document.body, { childList: true, subtree: true });
-})();
-"""
-# Beim Überfahren eines Bildes erscheint es groß in einem festen Fenster
-# neben dem Mauszeiger (so wird es nicht vom scrollenden Galeriebereich abgeschnitten).
-HOVER_ZOOM_JS = """
-(function () {
-  if (window.__hoverZoomInit) return;
-  window.__hoverZoomInit = true;
-  var pop = document.createElement('div');
-  pop.style.cssText = 'position:fixed;z-index:99999;pointer-events:none;display:none;' +
-    'background:#000;border-radius:8px;padding:2px;box-shadow:0 8px 30px rgba(0,0,0,.55);';
-  var im = document.createElement('img');
-  im.style.cssText = 'display:block;min-width:360px;max-width:46vw;max-height:82vh;border-radius:6px;';
-  pop.appendChild(im);
-  document.body.appendChild(pop);
-  var last = null;
-  function place(e) {
-    last = e;
-    var w = pop.offsetWidth, h = pop.offsetHeight;
-    var x = e.clientX + 24, y = e.clientY - h / 2;
-    if (x + w > window.innerWidth - 8) x = e.clientX - w - 24;
-    x = Math.max(8, x);
-    y = Math.max(8, Math.min(y, window.innerHeight - h - 8));
-    pop.style.left = x + 'px';
-    pop.style.top = y + 'px';
-  }
-  im.addEventListener('load', function () { if (last) place(last); });
-  document.addEventListener('mouseover', function (e) {
-    var t = e.target;
-    if (t.tagName === 'IMG' && t.closest && t.closest('[data-testid="stImage"]')) {
-      im.src = t.currentSrc || t.src;
-      pop.style.display = 'block';
-      place(e);
-    }
-  });
-  document.addEventListener('mousemove', function (e) {
-    if (pop.style.display === 'block') place(e);
-  });
-  document.addEventListener('mouseout', function (e) {
-    if (e.target.tagName === 'IMG') pop.style.display = 'none';
-  });
-})();
-"""
-# Beim Wechsel der Galerie-Seite den Scrollbereich wieder nach oben setzen (Marker mit data-page).
-PAGE_TOP_JS = """
-(function () {
-  if (window.__ttPageInit) return;
-  window.__ttPageInit = true;
-  var last = null;
-  setInterval(function () {
-    var m = document.querySelector('.tt-page-marker');
-    if (!m) return;
-    var p = m.getAttribute('data-page');
-    if (last !== null && p !== last) {
-      var el = m.parentElement;
-      while (el && el !== document.body) {
-        var cs = getComputedStyle(el);
-        if ((cs.overflowY === 'auto' || cs.overflowY === 'scroll') && el.scrollHeight > el.clientHeight) {
-          el.scrollTop = 0; break;
-        }
-        el = el.parentElement;
-      }
-    }
-    last = p;
-  }, 400);
-})();
-"""
 _INJECT_HTML = (
     "<script>(function(){try{var d=window.parent.document;"
     "if(d.getElementById('lazy-video-js'))return;"
     "var s=d.createElement('script');s.id='lazy-video-js';"
-    "s.textContent=" + json.dumps(LAZY_VIDEO_JS + HOVER_ZOOM_JS + PAGE_TOP_JS) + ";d.head.appendChild(s);}catch(e){}})();</script>"
+    "s.textContent=" + json.dumps(style.PAGE_JS) + ";d.head.appendChild(s);}catch(e){}})();</script>"
 )
 try:
     if hasattr(st, "iframe"):  # neuere Streamlit-Versionen (components.html ist dort veraltet)
@@ -232,76 +91,26 @@ try:
 except Exception:  # noqa: BLE001  (Lazy Loading ist nur eine Optimierung)
     pass
 
-st.markdown(
-    """
-    <style>
-    :root { --tt-accent:#7c5cff; --tt-accent2:#3b82f6; --tt-radius:16px;
-            --tt-glass:rgba(255,255,255,.045); --tt-line:rgba(255,255,255,.09); }
-    html, body, [class*="css"] { font-family: "Inter","Segoe UI",system-ui,-apple-system,sans-serif; }
-    .block-container { padding-top: 1.6rem; max-width: 1900px; }
-    .tt-head { display:flex; align-items:center; gap:.9rem; flex-wrap:wrap; margin-bottom:.2rem; }
-    .tt-title { font-size:2rem; font-weight:800; letter-spacing:-.03em; line-height:1.15;
-        background:linear-gradient(90deg,#a78bfa,#60a5fa 60%,#34d399); -webkit-background-clip:text;
-        background-clip:text; color:transparent; }
-    .tt-ver { font-size:.72rem; font-weight:700; padding:.2rem .65rem; border-radius:999px;
-        border:1px solid rgba(124,92,255,.6); color:#c4b5fd; background:rgba(124,92,255,.15);
-        box-shadow:0 0 14px rgba(124,92,255,.25); }
-    .tt-flow { display:flex; gap:.4rem; flex-wrap:wrap; margin:.15rem 0 .6rem 0; }
-    .tt-flow span { font-size:.76rem; padding:.16rem .65rem; border-radius:999px;
-        background:var(--tt-glass); border:1px solid var(--tt-line); backdrop-filter:blur(8px); }
-    div[data-testid="stExpander"] { border:1px solid var(--tt-line); border-radius:var(--tt-radius);
-        background:var(--tt-glass); backdrop-filter:blur(12px); overflow:hidden; margin-bottom:.6rem;
-        box-shadow:0 8px 28px rgba(0,0,0,.28); transition:border-color .2s ease; }
-    div[data-testid="stExpander"]:hover { border-color:rgba(124,92,255,.45); }
-    div[data-testid="stExpander"] details summary { padding:.6rem 1rem; }
-    div[data-testid="stExpander"] summary p { font-weight:650; }
-    div[data-testid="stExpander"] details[open] summary { border-bottom:1px solid var(--tt-line); }
-    .stButton > button, .stDownloadButton > button { border-radius:12px; font-weight:600;
-        transition:transform .08s ease, box-shadow .15s ease, border-color .15s ease; }
-    div[data-baseweb="input"], div[data-baseweb="textarea"], div[data-baseweb="select"] > div {
-        border-radius:12px !important; }
-    .stButton > button:hover, .stDownloadButton > button:hover { transform:translateY(-1px);
-        box-shadow:0 6px 18px rgba(124,92,255,.3); border-color:var(--tt-accent); color:#fff; }
-    .stButton > button[kind="primary"] { background:linear-gradient(135deg,var(--tt-accent),var(--tt-accent2));
-        border:none; color:#fff; box-shadow:0 4px 16px rgba(124,92,255,.35); }
-    .stButton > button[kind="primary"]:hover { box-shadow:0 8px 24px rgba(124,92,255,.55); }
-    div[data-testid="stAlert"] { border-radius:12px; border:1px solid var(--tt-line); }
-    div[data-testid="stProgress"] > div > div { border-radius:999px; }
-    div[data-testid="stProgress"] div[role="progressbar"] > div {
-        background:linear-gradient(90deg,var(--tt-accent),var(--tt-accent2)); }
-    div[data-testid="stVideo"] video {
-        height: 210px; width: 100%; object-fit: cover;
-        border-radius: 14px; background: #000; box-shadow:0 6px 20px rgba(0,0,0,.45); }
-    div[data-testid="stImage"] img { border-radius:14px; box-shadow:0 6px 20px rgba(0,0,0,.45); }
-    div[data-testid="stVerticalBlockBorderWrapper"] { border-radius:var(--tt-radius); }
-    h3 { letter-spacing:-.01em; }
-    /* Dicke, gut greifbare Scrollleisten (Galerie, Listen). Chrome/Edge ignorieren die ::-webkit-Regeln,
-       sobald scrollbar-width/-color gesetzt ist (macht Streamlit teils) -> dort zuruecksetzen. */
-    * { scrollbar-width:auto !important; scrollbar-color:auto !important; }
-    ::-webkit-scrollbar { width:18px; height:18px; }
-    ::-webkit-scrollbar-thumb { background-color:rgba(124,92,255,.55); border-radius:999px; min-height:56px;
-        border:3px solid transparent; background-clip:padding-box; }
-    ::-webkit-scrollbar-thumb:hover { background-color:rgba(124,92,255,.9); }
-    ::-webkit-scrollbar-track { background:rgba(255,255,255,.05); border-radius:999px; }
-    @supports (-moz-appearance:none) {   /* nur Firefox: kennt keine ::-webkit-Regeln */
-        * { scrollbar-width:auto !important; scrollbar-color:rgba(124,92,255,.7) rgba(255,255,255,.06) !important; }
-    }
-    .tt-pageinfo { text-align:center; font-size:.85rem; opacity:.8; padding-top:.45rem; }
-    div[data-testid="stTabs"] button[role="tab"] p { font-weight:650; font-size:.95rem; }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
+st.markdown(style.CSS, unsafe_allow_html=True)
 if st.get_option("theme.base") == "dark":
-    st.markdown("<style>\n"+DARK_EXTRA+"</style>", unsafe_allow_html=True)
+    st.markdown("<style>\n" + style.DARK_EXTRA + "</style>", unsafe_allow_html=True)
 
 if ensure_theme():
     st.info("🌙 Dunkles Design wurde eingetragen – bitte das Programm einmal neu starten, dann ist es aktiv.")
 
 
 
-PAGE_SIZE = 50  # Medien pro Galerie-Seite
+PAGE_SIZES = [12, 24, 50]
+PAGE_SIZE = SAVED.get("page_size") if SAVED.get("page_size") in PAGE_SIZES else 50  # Medien pro Galerie-Seite
+
+
+def esc(text) -> str:
+    """Namen und Pfade für Beschriftungen: Zeichen wie _ * [ ] $ oder \\ sonst als Formatierung gelesen."""
+    return re.sub(r"([\\`*_{}\[\]()#+\-.!$~|<>])", r"\\\1", str(text))
+
+
+def count(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
 
 
 def show_video(path: str, key: str):
@@ -330,18 +139,6 @@ def _tabs(labels: list, key: str):
         return st.tabs(labels)
 
 
-def _reset_later(key: str):
-    """Einmal-Schalter (z. B. 'Vorhandene Screenshots neu erzeugen') beim nächsten Neuaufbau wieder ausschalten, damit er nicht
-    unbemerkt für alle weiteren Aktionen aktiv bleibt."""
-    st.session_state[f"_reset::{key}"] = True
-
-
-def _apply_reset(key: str):
-    """Vor dem Anlegen des Schalters aufrufen."""
-    if st.session_state.pop(f"_reset::{key}", False):
-        st.session_state[key] = False
-
-
 def _toast(msg: str, icon: str = "✅"):
     try:
         st.toast(msg, icon=icon)
@@ -355,7 +152,47 @@ def _toast(msg: str, icon: str = "✅"):
 def manual_cb(path: str, action: str):
     """👍 / 👎 / ⭐ unter einem Medium: Markierung speichern (markierungen.json im Ordner)."""
     if not core.set_manual(path, action):
-        _toast("Markierung konnte nicht gespeichert werden (Ordner schreibgeschützt?).", "⚠️")
+        mark_failed()
+
+
+def mark_failed():
+    _toast("Markierung konnte nicht gespeichert werden (Ordner schreibgeschützt?).", "⚠️")
+
+
+def stars_cb(path: str):
+    """Sterne unter einem Medium (nochmal derselbe Stern nimmt sie zurück)."""
+    v = st.session_state.get(f"stars::{path}")
+    if not core.set_mark(path, stars=None if v is None else int(v) + 1):
+        mark_failed()
+
+
+def tags_cb(path: str, key: str):
+    tags = list(dict.fromkeys(x.strip() for x in st.session_state.get(key) or [] if x.strip()))
+    if core.set_mark(path, tags=tags):
+        extra.my_tags_add(tags)
+    else:
+        mark_failed()
+
+
+def reveal_cb(path: str):
+    try:
+        extra.reveal(path)
+    except RuntimeError as e:
+        _toast(str(e), "⚠️")
+
+
+def more_menu(path: str, label: dict, prefix: str = "more"):
+    """Aufklappmenü eines Mediums: eigene Tags, im Explorer zeigen."""
+    tags = label.get("tags", [])
+    with st.popover(f"🏷 {len(tags)}" if tags else "⋯", width="stretch"):
+        st.caption(esc(Path(path).name))
+        k = f"{prefix}_tags::{path}"
+        st.session_state[k] = list(tags)
+        st.multiselect("Eigene Tags", sorted({*SAVED.get("my_tags", []), *tags}, key=str.lower), key=k,
+                       accept_new_options=True, placeholder="Wählen oder neu eintippen …", on_change=tags_cb,
+                       args=(path, k))
+        st.button("📂 Im Explorer zeigen", key=f"{prefix}_rev::{path}", on_click=reveal_cb, args=(path,),
+                  width="stretch")
 
 
 def toggle_shot_sel(path: str):
@@ -393,38 +230,19 @@ def shot_select_cb(mode: str):
 # Galerie
 # ==========================================================================
 class Gallery:
-    """Raster aus Videos/Bildern. record=True: neue Galerie eines Downloads (Einträge werden gemerkt).
-    marks=True: Knöpfe 👍 👎 ⭐ und Auswahl für Screenshots. show_max: höchstens so viele
-    anzeigen (beim Download), der Rest wird nur gezählt und erscheint danach auf den Seiten."""
+    """Raster aus Videos/Bildern. marks=True: 👍 👎 ⭐, Sterne, Tags und Auswahl für Screenshots."""
 
-    def __init__(self, container, cols: int, record: bool = True, marks: bool = False, show_max: int | None = None):
-        self.container, self.grid, self.record, self.marks = container, cols, record, marks
+    def __init__(self, container, cols: int, marks: bool = False):
+        self.container, self.grid, self.marks = container, cols, marks
         self.count, self.cols, self._cache = 0, None, {}
-        self.show_max, self.hidden, self.more = show_max, 0, None
-        if record:  # neue Galerie: Liste der Einträge zurücksetzen
-            st.session_state["gallery_items"] = []
-            st.session_state["view"] = "gallery"
 
     def add(self, path: str):
-        if self.record:
-            st.session_state["gallery_items"].append(path)
-        if self.show_max is not None and self.count >= self.show_max:
-            self.hidden += 1
-            if self.more is None:
-                self.more = self.container.empty()
-            self.more.info(f"… und {self.hidden} weitere. Nach dem Download erscheinen alle in der Galerie "
-                           f"auf Seiten zu je {PAGE_SIZE}.")
-            return
         if self.count % self.grid == 0:
             self.cols = self.container.columns(self.grid)
-        col = self.cols[self.count % self.grid]
         uid = f"gal{self.count}"
-        with col:
-            if Path(path).suffix.lower() in core.IMAGE_EXTS:
-                st.image(path, width="stretch")
-            else:
-                show_video(path, f"{uid}::video")
-            if self.marks:  # während eines Downloads keine Knöpfe (ein Klick würde ihn abbrechen)
+        with self.cols[self.count % self.grid]:
+            show_medium(path, uid)
+            if self.marks:
                 self._manual_buttons(core.find_label(path, self._cache) or {}, path)
                 if core.media_kind(path) == "video":
                     _k = f"shotsel::{path}"
@@ -432,19 +250,38 @@ class Gallery:
                     st.checkbox("📸 Screenshots", key=_k, on_change=toggle_shot_sel, args=(path,),
                                 help="Video für '🗂 Medien → Screenshots aus Videos' auswählen.")
             name = Path(path).name
-            st.caption(name if len(name) <= 38 else name[:35] + "…")
+            st.caption(esc(name if len(name) <= 38 else name[:35] + "…"))
         self.count += 1
 
     @staticmethod
     def _manual_buttons(label: dict, path: str):
-        """Eigenes Urteil: 👍 gut, 👎 schlecht, ⭐ Favorit (zum Filtern und Sortieren)."""
-        m1, m2, m3 = st.columns(3)
+        """Eigenes Urteil: 👍 gut, 👎 schlecht, ⭐ Favorit, 1–5 Sterne, eigene Tags."""
+        m1, m2, m3 = st.columns(3, gap="small")
         for col, act, icon, tip in ((m1, "up", "👍", "Gut"),
                                     (m2, "down", "👎", "Schlecht"),
                                     (m3, "fav", "⭐", "Favorit")):
             on = bool(label.get("fav")) if act == "fav" else label.get("manual") == act
             col.button(icon, key=f"man::{act}::{path}", type="primary" if on else "secondary",
                        on_click=manual_cb, args=(path, act), help=tip, width="stretch")
+        s1, s2 = st.columns([2, 1], gap="small", vertical_alignment="center")
+        with s1:
+            k = f"stars::{path}"
+            st.session_state[k] = label["stars"] - 1 if label.get("stars") else None
+            st.feedback("stars", key=k, on_change=stars_cb, args=(path,))
+        with s2:
+            more_menu(path, label)
+
+
+def show_medium(path: str, uid: str):
+    if not Path(path).is_file():
+        st.caption("⚠️ Datei nicht mehr vorhanden")
+    elif core.media_kind(path) == "image":
+        try:
+            st.image(path, width="stretch")
+        except Exception:  # noqa: BLE001  (beschädigt oder unbekanntes Format)
+            st.caption("⚠️ Bild nicht lesbar")
+    else:
+        show_video(path, f"{uid}::video")
 
 
 # ---- Seiten ------------------------------------------------------------------
@@ -501,7 +338,7 @@ def show_page(nav_box, container, items: list, sig, marks: bool, empty_msg: str)
         return
     with container:
         st.markdown(f"<div class='tt-page-marker' data-page='{page}'></div>", unsafe_allow_html=True)
-    g = Gallery(container, GRID_COLS, record=False, marks=marks)
+    g = Gallery(container, GRID_COLS, marks=marks)
     for p in part:
         g.add(p)
     if n_pages > 1:
@@ -517,6 +354,8 @@ st.session_state.setdefault("media_list", [])      # das geladene Material (Pfad
 st.session_state.setdefault("media_src", [])       # Ordner, aus denen geladen wurde
 st.session_state.setdefault("media_marked_only", False)
 st.session_state.setdefault("incl_sub", False)
+st.session_state.setdefault("live_ids", set())     # Downloads dieser Sitzung seit dem letzten Leerlauf
+st.session_state.setdefault("dup_sel", set())      # zum Aussortieren angehakte Duplikate
 st.session_state.setdefault("shot_sel", [])         # für Screenshots angehakte Videos (Pfade)
 
 
@@ -530,6 +369,8 @@ def refresh_media():
     _keep = set(st.session_state.media_list)
     st.session_state.shot_sel = [p for p in st.session_state.shot_sel if p in _keep]
     st.session_state.view = "media"
+    _c: dict = {}
+    extra.my_tags_add({x for p in files for x in (core.find_label(p, _c) or {}).get("tags", [])})
 
 
 def load_media(folders, only_marked: bool):
@@ -538,14 +379,96 @@ def load_media(folders, only_marked: bool):
     refresh_media()
 
 
+# ---- Ordner frei im Explorer wählen --------------------------------------------
+def apply_folder(d: str, apply, args=()):
+    """Gewählten Ordner übernehmen und für '🕘' merken."""
+    if not Path(d).is_dir():
+        st.session_state.pick_msg = f"Den Ordner '{esc(d)}' gibt es nicht mehr."
+        return
+    extra.recent_add(d)
+    apply(d, *args)
+
+
+def open_explorer_cb(title: str, start: str, apply, args=()):
+    try:
+        d = core.pick_folder(title, start)
+    except RuntimeError as e:
+        st.session_state.pick_msg = str(e)
+        return
+    if d:
+        apply_folder(d, apply, args)
+
+
+def folder_buttons(label: str, key: str, title: str, start, apply, args=(), help: str | None = None):
+    """Knopf 'im Explorer wählen' und daneben 🕘 mit den zuletzt benutzten Ordnern."""
+    a, b = st.columns([4, 1], gap="small")
+    a.button(label, key=key, width="stretch", on_click=open_explorer_cb, args=(title, str(start), apply, args),
+             help=help)
+    with b.popover("🕘", width="stretch", help="Zuletzt benutzte Ordner"):
+        last = extra.recents()
+        if not last:
+            st.caption("Hier erscheinen die Ordner, die du im Explorer gewählt hast.")
+        for i, d in enumerate(last):
+            st.button(f"📁 {esc(d)}", key=f"{key}_r{i}", width="stretch", on_click=apply_folder, args=(d, apply, args))
+
+
+def _root_dir() -> Path:
+    return resolve_path(st.session_state.get("out_root_in") or "downloads")
+
+
+def set_root(d: str):
+    st.session_state.out_root_in = rel(d)
+
+
+def set_free_target(path: str):
+    """Zielordner, der auch außerhalb des Hauptordners liegen darf ("" = keiner)."""
+    st.session_state.dl_target = st.session_state.dl_free = path
+    persist(dl_target=path, dl_free=path)
+
+
+def set_meta_dir(d: str):
+    st.session_state.meta_dir = d
+
+
+def set_saved_dir(d: str, name: str):
+    persist(**{name: d})
+
+
+def load_folder(d: str):
+    """Beliebigen Ordner (auch außerhalb des Hauptordners) in die Galerie laden."""
+    load_cb([d], False)
+
+
+def set_shot_videos(d: str):
+    """Ordner mit Videos: in die Galerie laden und alle Videos darin für Screenshots anhaken."""
+    vids = [str(p) for p in core.collect_media([Path(d)], st.session_state.incl_sub) if core.media_kind(p) == "video"]
+    if not vids:
+        st.session_state.pick_msg = f"In '{esc(rel(d))}' liegen keine Videos." + (
+            "" if st.session_state.incl_sub else " Liegen sie in Unterordnern? Dann 'Auch Unterordner einbeziehen' "
+                                                 "einschalten und den Ordner erneut wählen.")
+        return
+    load_media([Path(d)], False)
+    st.session_state.shot_sel = vids
+    st.session_state.load_msg = {"kind": "ok"}
+
+
+def chosen_folder(path: str, key: str, on_click, args=()):
+    """Frei gewählten Ordner anzeigen, mit ✕ zum Zurücknehmen."""
+    a, b = st.columns([6, 1], vertical_alignment="center")
+    a.markdown(f"📁 {esc(path)}" + ("" if Path(path).is_dir() else "  \n⚠️ Ordner nicht gefunden"))
+    b.button("✕", key=key, on_click=on_click, args=args, width="stretch", help="Auswahl zurücknehmen")
+
+
 def meta_read_cb(folders: list):
-    """Metadaten: alle Dateien der angehakten Ordner (sonst das geladene Material) auslesen."""
+    """Metadaten: alle Dateien der gewählten Ordner (sonst das geladene Material) auslesen."""
     if folders:
         files = [str(p) for p in core.collect_media([Path(f) for f in folders], st.session_state.incl_sub, False)]
     else:
         files = list(st.session_state.media_list)
     if not files:
-        st.session_state.meta_msg = ("warn", "Bitte unter 'Medien laden' Ordner anhaken oder Material laden.")
+        st.session_state.meta_msg = ("warn", "Im gewählten Ordner liegen keine Videos oder Bilder."
+                                     + ("" if st.session_state.incl_sub else " Unterordner sind ausgeschaltet.")
+                                     if folders else "Bitte einen Ordner wählen oder Material laden.")
         return
     st.session_state.meta_list = core.collect_meta(files)
     st.session_state.meta_msg = ("ok", f"{len(files)} Dateien ausgelesen.")
@@ -592,16 +515,28 @@ def load_cb(folders: list, only_marked: bool):
         st.session_state.load_msg = {"kind": "ok"}
 
 
-def adopt_gallery():
-    """Frisch heruntergeladenes Material gilt danach als geladenes Material."""
-    items = list(st.session_state.get("gallery_items", []))
-    if items:
-        st.session_state.media_list = items
-        st.session_state.shot_sel = []
-        st.session_state.media_src = []
-        st.session_state.view = "media"
-    elif st.session_state.media_list:  # nichts Neues geladen: wieder das bisherige Material zeigen
-        st.session_state.view = "media"
+def show_files_cb(files: list):
+    """Heruntergeladene Dateien als geladenes Material zeigen."""
+    st.session_state.media_list = [f for f in files if Path(f).is_file()]
+    st.session_state.shot_sel = []
+    st.session_state.media_src = []
+    st.session_state.view = "media"
+
+
+def queue_specs(specs: list):
+    """Aufträge für den Hintergrund einreihen und kurz melden, was passiert ist."""
+    new = [i for i in map(jobs.enqueue, specs) if i]
+    n = len(new)
+    st.session_state.live_ids.update(new)
+    st.session_state.had_active = st.session_state.get("had_active") or bool(new)
+    if n:
+        _toast(count(n, "Auftrag", "Aufträge") + " gestartet oder in der Warteschlange.", "⏳")
+    if n < len(specs):
+        _toast(f"{len(specs) - n} schon in der Warteschlange.", "ℹ️")
+
+
+def abo_run_cb(abo_id: str | None = None):
+    queue_specs([{**a, "abo": a["id"]} for a in extra.abos() if abo_id in (None, a["id"])])
 
 
 def toggle_sub():
@@ -609,35 +544,188 @@ def toggle_sub():
     refresh_media()
 
 
-def show_media_view():
-    st.session_state.view = "media"
+# ---- ⚡ Schnell-Bewertung ---------------------------------------------------------
+def quick_start_cb(only_new: bool):
+    items = st.session_state.get("media_shown") or []
+    cache: dict = {}
+    if only_new:
+        items = [p for p in items if not core.is_rated(core.find_label(p, cache))]
+    st.session_state.qr_list, st.session_state.qr_idx = [str(p) for p in items], 0
+    st.session_state.view = "quick"
+
+
+def quick_cb(idx: int, **mark):
+    """Markierung setzen und weiter. idx steckt im Knopf: schnelles Doppeldrücken überspringt kein Medium."""
+    if mark and not core.set_mark(st.session_state.qr_list[idx], **mark):
+        mark_failed()
+        return
+    st.session_state.qr_idx = idx + 1
+
+
+def quick_go_cb(idx: int):
+    st.session_state.qr_idx = max(0, idx)
+
+
+# ---- 👥 Meine TikTok-Kanäle --------------------------------------------------------
+def chan_add(items: list, where: str):
+    n = chan.add(items)
+    st.session_state.chan_msg = (("ok", f"{n} Kanäle ergänzt, {len(items) - n} standen schon in der Liste.") if items
+                                 else ("warn", f"Keine Kanäle gefunden ({where})."))
+    if items:
+        st.session_state.view = "channels"
+
+
+def chan_local_cb():
+    chan_add(chan.local_accounts(_root_dir()), "keine schon geladenen TikTok-Accounts im Hauptordner")
+
+
+def chan_check_cb(names: list):
+    """Prüfung einreihen; danach sind die Kanäle mit Neuem angehakt."""
+    queue_specs([{"source": "kanäle", "label": count(len(names), "Kanal prüfen", "Kanäle prüfen"), "url": ",".join(names), "names": names,
+                  "target": str(_root_dir()), "videos": True, "images": False,
+                  "depth": int(SAVED.get("chan_depth", 30))}])
+    st.session_state.chan_preselect = True
+    st.session_state.view = "channels"
+
+
+def chan_load_cb(todo: dict):
+    """Nur die fehlenden Videos der angehakten Kanäle laden (je Kanal ein Auftrag)."""
+    queue_specs([{"source": "tiktok", "label": f"@{n}", "url": n, "target": str(_root_dir() / n), "videos": True,
+                  "images": False, "limit": 0, "only_urls": urls} for n, urls in todo.items()])
+
+
+def chan_remove_cb(names: list):
+    chan.remove(names)
+    st.session_state.chan_sel = set()
+
+
+# ---- 🧹 Aufräumen ----------------------------------------------------------------
+CLEAN_WHAT = {
+    "👎 Schlecht": lambda x: x.get("manual") == "down",
+    "⭐ Favoriten": lambda x: bool(x.get("fav")),
+    "👍 Gut": lambda x: x.get("manual") == "up",
+    "4 Sterne und mehr": lambda x: x.get("stars", 0) >= 4,
+    "2 Sterne und weniger": lambda x: 1 <= x.get("stars", 0) <= 2,
+    "Alle ohne Bewertung": lambda x: not core.is_rated(x),
+    "Alles": lambda x: True,
+}
+CLEAN_HOW = {"🗑 In den Papierkorb": "trash", "📋 Kopieren": "copy", "➡ Verschieben": "move"}
+
+
+def plan_cb(how: str, paths: list, dest: str = ""):
+    """Aktion vormerken; ausgeführt wird sie erst nach der Rückfrage (Kopieren sofort)."""
+    st.session_state.plan = {"how": how, "paths": list(paths), "dest": dest, "go": how == "copy"}
+
+
+def plan_go_cb():
+    if st.session_state.get("plan"):
+        st.session_state.plan["go"] = True
+
+
+def plan_cancel_cb():
+    st.session_state.plan = None
+
+
+def shots_cb(paths: list, n: int, overwrite: bool, out_root: str):
+    queue_specs([{"source": "screenshots", "label": "Screenshots aus " + count(len(paths), "Video", "Videos"),
+                  "url": "|".join(paths), "target": out_root, "paths": paths, "n": n, "overwrite": overwrite,
+                  "out_root": out_root or None}])
+    st.session_state.shots_over = False  # gilt nur für einen Lauf
+
+
+def dup_go_cb(level: str):
+    paths = list(st.session_state.media_list)
+    queue_specs([{"source": "duplikate", "label": "Duplikate in " + count(len(paths), "Medium", "Medien"),
+                  "url": "|".join(paths), "target": level, "paths": paths, "level": level}])
+
+
+def drop_missing():
+    """Gelöschte und verschobene Dateien aus allen Listen nehmen."""
+    ss = st.session_state
+    ss.media_list = [p for p in ss.media_list if Path(p).is_file()]
+    _keep = set(ss.media_list)
+    ss.shot_sel = [p for p in ss.shot_sel if p in _keep]
+    ss.meta_list = [m for m in ss.get("meta_list", []) if Path(m["datei"]).is_file()]
+    groups = [{**g, "items": [x for x in g["items"] if Path(x["path"]).is_file()]} for g in ss.get("dupes") or []]
+    ss.dupes = [g for g in groups if len(g["items"]) > 1] if ss.get("dupes") is not None else None
+
+
+# ---- Duplikate --------------------------------------------------------------------
+DUP_PAGE = 10
+
+
+def dup_suggest_cb(groups: list):
+    """In den Gruppen alles außer dem besten Exemplar anhaken."""
+    for g in groups:
+        for i, x in enumerate(g["items"]):
+            st.session_state[f"dup::{x['path']}"] = i > 0
+            (st.session_state.dup_sel.add if i else st.session_state.dup_sel.discard)(x["path"])
+
+
+def dup_none_cb():
+    for x in st.session_state.dup_sel:
+        st.session_state[f"dup::{x}"] = False
+    st.session_state.dup_sel = set()
+
+
+def dup_toggle_cb(path: str):
+    (st.session_state.dup_sel.add if st.session_state.get(f"dup::{path}")
+     else st.session_state.dup_sel.discard)(path)
+
+
+def dup_page_cb(page: int):
+    st.session_state.dup_page = page
+
+
+def view_cb(name: str):
+    st.session_state.view = name
+
+
+def sub_button(key: str):
+    """Schalter 'Unterordner' (ein gemeinsamer Wert für Medien laden, Screenshots und Metadaten)."""
+    st.session_state[key] = st.session_state.incl_sub
+    st.toggle("Auch Unterordner einbeziehen", key=key, on_change=toggle_sub,
+              help="Aus: nur Dateien direkt in den gewählten Ordnern. An: alle Videos und Bilder in allen "
+                   "Unterordnern. Gilt für Medien laden, Screenshots und Metadaten.")
 
 
 def redo_cb(idx: int):
     hist = core.history_load()
     if 0 <= idx < len(hist):
-        st.session_state.redo_job = hist[idx]
+        h = hist[idx]
+        queue_specs([{k: h.get(k) for k in ("source", "label", "url", "target", "videos", "images")}
+                     | {"limit": SAVED.get("limit_tt", 0) if h["source"] == "tiktok" else SAVED.get("limit_other", 50)}])
+
+
+TREE_MAX = 1000  # mehr Ordner zeigt der Baum nicht (z. B. wenn ein ganzes Laufwerk gewählt ist)
 
 
 def folder_tree(root: Path, with_pics: bool = False) -> list[tuple[Path, int]]:
-    """Ordner unterhalb von root als Liste (Ordner, Tiefe); Tool-Ordner werden ausgeblendet.
+    """Ordner unterhalb von root als Liste (Ordner, Tiefe), höchstens TREE_MAX; Tool-Ordner werden ausgeblendet.
     'pics'- und Screenshot-Ordner nur mit with_pics (als eigene, anhakbare Ordner)."""
     hidden = {core.PICS_DIRNAME} if not with_pics else set()
     out: list[tuple[Path, int]] = []
 
+    def is_shown(name: str) -> bool:
+        return not (name in hidden or core.is_hidden_dir(name) or name.startswith(".")
+                    or (not with_pics and core.is_shots_dir(name)))
+
     def walk(folder: Path, depth: int):
+        if len(out) >= TREE_MAX:
+            return
         out.append((folder, depth))
-        try:
-            subs = sorted(p for p in folder.iterdir() if p.is_dir() and p.name not in hidden
-                          and not core.is_hidden_dir(p.name) and not p.name.startswith(".")
-                          and (with_pics or not core.is_shots_dir(p.name)))
-        except OSError:
-            subs = []
-        for sub in subs:
-            walk(sub, depth + 1)
+        for sub in core.scan_dir(folder)[0]:
+            if is_shown(sub.name):
+                walk(sub, depth + 1)
 
     walk(root, 0)
     return out
+
+
+def tree_hint(tree: list):
+    if len(tree) >= TREE_MAX:
+        st.caption(f"⚠️ Sehr viele Ordner: nur die ersten {TREE_MAX} werden angezeigt. Wähle besser einen kleineren "
+                   "Hauptordner.")
 
 
 def pick_dl_target(path_str: str):
@@ -656,7 +744,7 @@ def create_dl_folder(base: str):
     try:
         new = Path(base) / name
         new.mkdir(parents=True, exist_ok=True)
-        st.session_state.dl_target = str(new)
+        set_free_target(str(new))
         st.session_state.dl_newname = ""
     except OSError as e:
         st.session_state.dl_new_err = str(e)
@@ -685,9 +773,7 @@ def _tree_checkbox(text: str, key: str, depth: int, **kw) -> bool:
 _hd1, _hd2 = st.columns([4, 1], vertical_alignment="center")
 _hd1.markdown(
     f"<div class='tt-head'><span class='tt-title'>TikTok Downloader</span>"
-    f"<span class='tt-ver'>Version {core.VERSION}</span></div>"
-    "<div class='tt-flow'><span>⬇ Download</span><span>🗂 Medien laden</span>"
-    "<span>👍 👎 ⭐ markieren</span><span>📸 Screenshots</span></div>",
+    f"<span class='tt-ver'>Version {core.VERSION}</span></div>",
     unsafe_allow_html=True)
 with _hd2.popover("⚙ Ansicht", width="stretch"):
     col_pct = st.slider(
@@ -699,31 +785,30 @@ with _hd2.popover("⚙ Ansicht", width="stretch"):
         help="Die Galerie rechts bekommt eine eigene Scrollleiste und scrollt getrennt von der Seite. "
              "Wird gespeichert.",
     )
-persist(col_pct=col_pct, gallery_h=gallery_h)
+    PAGE_SIZE = st.segmented_control("Medien pro Seite", PAGE_SIZES, default=PAGE_SIZE, key="page_size_in",
+                                     help="Weniger ist schneller, vor allem bei vielen oder großen Videos.") or PAGE_SIZE
+persist(col_pct=col_pct, gallery_h=gallery_h, page_size=PAGE_SIZE)
 _right = 100 - col_pct
 GRID_COLS = 4 if _right >= 60 else 3 if _right >= 45 else 2
 
 col_left, col_right = st.columns([col_pct, _right], gap="large")
 
-# Standardwerte, falls ein Bereich gerade nicht angezeigt wird (z. B. 'Nur Neues nachladen' für eine andere Quelle)
+# Standardwerte, falls ein Bereich gerade nicht angezeigt wird 
 raw_names = cd_urls = gb_tags = ""
 gb_user, gb_key = SAVED.get("gb_user", ""), SAVED.get("gb_key", "")
 ck = {"mode": SAVED.get("cookie_mode", "none"), "browser": SAVED.get("cookie_browser", "brave"),
       "profile": SAVED.get("cookie_profile", ""), "file": SAVED.get("cookie_file", "cookies.txt")}
-limit_tt = int(SAVED.get("limit_tt", 0))
-limit_other = int(SAVED.get("limit_other", 50))
 
 # ==========================================================================
 # Linke Spalte
 # ==========================================================================
 with col_left:
-    stop = st.button("⏹ Stop", width="stretch",
-                     help="Bricht den laufenden Download ab.")
+    jobs_area = st.container()
     progress_area = st.container()
-    tab_dl, tab_media = _tabs(["⬇ Download", "🗂 Medien"], key="left_tab")
+    tab_dl, tab_new, tab_media, tab_clean = _tabs(["⬇ Download", "🔔 Neues", "🗂 Medien", "🧹 Aufräumen"], key="left_tab")
 
     # ======================================================================
-    # Reiter: Download
+    # Reiter: Download (Was? -> Wohin? -> Start, darunter Seltenes)
     # ======================================================================
     with tab_dl:
         SOURCES = ["TikTok", "Cyberdrop / Turbo / Bunkr", "Gelbooru"]
@@ -754,80 +839,110 @@ with col_left:
                      "nicht geladen). Nur Videos: Tag 'video' wird ergänzt. Nur Bilder: '-video' "
                      "schließt Videos aus. Geladen wird immer die Originaldatei in voller Auflösung.",
             )
-            _g1, _g2 = st.columns(2)
-            gb_user = _g1.text_input("Gelbooru User-ID (optional)", value=SAVED.get("gb_user", ""))
-            gb_key = _g2.text_input("Gelbooru API-Key (optional)", value=SAVED.get("gb_key", ""),
-                                    type="password",
-                                    help="Nicht nötig: ohne Konto und ohne Key lädt das Tool über die normalen "
-                                         "Webseiten. Nur ausfüllen, wenn du die API nutzen willst. "
-                                         "Wird in settings.json gespeichert.")
-            persist(gb_tags=gb_tags.strip(), gb_user=gb_user.strip(), gb_key=gb_key.strip())
+            persist(gb_tags=gb_tags.strip())
 
-        out_root = st.text_input(
-            "Hauptordner für Downloads (relativ zu downloader.py)", value=SAVED.get("out_root", "downloads"),
-            help="TikTok legt darin je Account einen Ordner an. Bei den anderen Quellen wählst du darunter den "
-                 "genauen Zielordner. 'Medien laden' zeigt die Ordner dieses Hauptordners.")
-        persist(out_root=out_root.strip())
-
-        if source == "TikTok":
-            limit_tt = st.number_input("Max. Videos pro Account (0 = alle)", 0, value=limit_tt, step=10)
-            persist(limit_tt=int(limit_tt))
-            limit = limit_tt
-            want_videos, want_images = True, False
-        else:
-            limit_other = st.number_input("Max. Dateien pro Link/Suche (0 = alle)", 0, value=limit_other, step=10,
-                                          help="Zählt neue und schon vorhandene Dateien.")
-            persist(limit_other=int(limit_other))
-            limit = limit_other
-            st.markdown("**Was soll geladen werden?**")
+        want_videos, want_images = True, False
+        if source != "TikTok":
             _c1, _c2 = st.columns(2)
-            want_videos = _c1.checkbox("🎬 Videos", value=bool(SAVED.get("dl_videos", True)))
-            want_images = _c2.checkbox("🖼 Bilder", value=bool(SAVED.get("dl_images", False)))
+            want_videos = _c1.checkbox("🎬 Videos laden", value=bool(SAVED.get("dl_videos", True)))
+            want_images = _c2.checkbox("🖼 Bilder laden", value=bool(SAVED.get("dl_images", False)))
             persist(dl_videos=want_videos, dl_images=want_images)
 
+        st.session_state.setdefault("out_root_in", SAVED.get("out_root", "downloads"))
+
+        def root_field():
+            """Hauptordner: bei TikTok das Ziel, sonst unter Einstellungen."""
+            value = st.text_input(
+                "Hauptordner für Downloads", key="out_root_in",
+                help="TikTok legt darin je Account einen Ordner an. 'Medien laden' zeigt die Ordner dieses "
+                     "Hauptordners.")
+            persist(out_root=value.strip())
+            folder_buttons("📁 Hauptordner im Explorer wählen", "pick_root", "Hauptordner für Downloads wählen",
+                           _root_dir(), set_root, help="Beliebigen Ordner als Hauptordner wählen.")
+            return value
+
         dl_target: Path | None = None
-        if source != "TikTok":
+        st.markdown("**Wohin?**")
+        if source == "TikTok":
+            out_root = root_field()
+        else:
+            out_root = st.session_state.out_root_in
             # Zielordner: Struktur anzeigen, Haken setzen = dort hinein wird geladen
-            st.markdown("**Wohin soll geladen werden?**")
             _root = resolve_path(out_root or "downloads")
+            st.session_state.setdefault("dl_target", SAVED.get("dl_target", ""))
+            st.session_state.setdefault("dl_free", SAVED.get("dl_free", ""))
+            _t = Path(st.session_state.dl_target) if st.session_state.dl_target else None
+            _inside = _t is not None and (_t == _root or _root in _t.parents)
+            if _t and not (_t.is_dir() and (_inside or str(_t) == st.session_state.dl_free)):
+                st.session_state.dl_target, _t = "", None  # Ordner weg oder anderer Hauptordner
+            folder_buttons("📁 Zielordner im Explorer wählen", "pick_target", "Zielordner für den Download wählen",
+                           _t or _root, set_free_target,
+                           help="Der Ordner darf überall liegen, auch auf einem anderen Laufwerk.")
+            if _t and not _inside:
+                chosen_folder(str(_t), "clear_target", set_free_target, ("",))
             if not _root.is_dir():
-                st.caption(f"Den Ordner '{rel(_root)}' gibt es noch nicht.")
-                st.button("Ordner anlegen", on_click=create_dl_root, args=(str(_root),), key="dl_make_root")
+                st.caption(f"Den Hauptordner '{rel(_root)}' gibt es noch nicht.")
+                st.button("Hauptordner anlegen", on_click=create_dl_root, args=(str(_root),), key="dl_make_root")
             else:
-                st.session_state.setdefault("dl_target", SAVED.get("dl_target", ""))
+                st.caption("Oder einen Ordner im Hauptordner anhaken:")
                 _tree = folder_tree(_root)
-                if not any(str(f) == st.session_state.dl_target for f, _ in _tree):
-                    st.session_state.dl_target = ""  # gewählter Ordner existiert nicht mehr
                 with st.container(height=200, border=True):
                     for _f, _d in _tree:
                         _k = f"dlt::{_f}"
                         st.session_state[_k] = (str(_f) == st.session_state.dl_target)
-                        _tree_checkbox(f"📁 {_f.name if _d else _f.name + ' (Hauptordner)'}", _k, _d,
+                        _tree_checkbox(f"📁 {esc(_f.name)}{'' if _d else ' (Hauptordner)'}", _k, _d,
                                        on_change=pick_dl_target, args=(str(_f),))
-                if st.session_state.dl_target:
-                    dl_target = Path(st.session_state.dl_target)
-                    persist(dl_target=st.session_state.dl_target)
-                    st.caption(f"Geladen wird nach: **{rel(dl_target)}**")
-                else:
-                    st.caption("⬆ Setze einen Haken bei dem Ordner, in den geladen werden soll.")
+                tree_hint(_tree)
+            if _t:
+                dl_target = _t
+                persist(dl_target=str(_t))
+                st.caption(f"Geladen wird nach: **{esc(rel(_t))}**")
+            else:
+                st.caption("⬆ Wähle den Ordner, in den geladen werden soll.")
+            if _t or _root.is_dir():
                 _n1, _n2 = st.columns([3, 2])
                 _n1.text_input("Neuer Unterordner", key="dl_newname", placeholder="z. B. anna",
                                label_visibility="collapsed")
                 _n2.button("➕ Ordner anlegen", on_click=create_dl_folder,
-                           args=(str(dl_target or _root),), key="dl_make_folder", width="stretch",
-                           help="Legt einen neuen Ordner unter dem angehakten Ordner an und wählt ihn aus.")
-                if st.session_state.get("dl_new_err"):
-                    st.warning(st.session_state.pop("dl_new_err"))
+                           args=(str(_t or _root),), key="dl_make_folder", width="stretch",
+                           help="Legt einen neuen Ordner unter dem gewählten Ordner an und wählt ihn aus.")
+            if st.session_state.get("dl_new_err"):
+                st.warning(st.session_state.pop("dl_new_err"))
 
-        sleep = st.slider("Pause zwischen Downloads (Sek.)", 0, 10, int(SAVED.get("sleep", 2)),
-                          help="TikTok, Cyberdrop/Turbo/Bunkr: Pause nach jeder Datei. Gelbooru: Pause nur "
-                               "zwischen den Trefferseiten, die Dateien selbst laden parallel; zusätzlich "
-                               f"automatisch {core.GB_PAUSE_SECS} s Pause nach je {core.GB_PAUSE_EVERY} "
-                               "Downloads.")
-        persist(sleep=sleep)
-        if source == "Gelbooru":
-            st.caption(f"⏸ Gelbooru pausiert automatisch {core.GB_PAUSE_SECS} Sekunden nach je "
-                       f"{core.GB_PAUSE_EVERY} geladenen Dateien.")
+        _g1, _g2 = st.columns([3, 2], gap="small")
+        go = _g1.button("⬇ Download starten", type="primary", width="stretch",
+                        help="Läuft im Hintergrund. Läuft schon einer, kommt der neue in die Warteschlange.")
+        abo_add = _g2.button("🔔 Als Abo merken", width="stretch", key="abo_add",
+                             help="Speichert diese Eingabe samt Ziel. Unter '🔔 Neues' lädst du später mit einem Klick, "
+                                  "was dazugekommen ist.")
+
+        with st.expander("⚙ Einstellungen", expanded=False):
+            if source == "TikTok":
+                limit = st.number_input("Max. Videos pro Account (0 = alle)", 0, value=int(SAVED.get("limit_tt", 0)),
+                                        step=10)
+                persist(limit_tt=int(limit))
+            else:
+                limit = st.number_input("Max. Dateien pro Link/Suche (0 = alle)", 0,
+                                        value=int(SAVED.get("limit_other", 50)), step=10,
+                                        help="Zählt neue und schon vorhandene Dateien.")
+                persist(limit_other=int(limit))
+            sleep = st.slider("Pause zwischen Downloads (Sek.)", 0, 10, int(SAVED.get("sleep", 2)),
+                              help="TikTok, Cyberdrop/Turbo/Bunkr: Pause nach jeder Datei. Gelbooru: Pause nur "
+                                   "zwischen den Trefferseiten, die Dateien selbst laden parallel.")
+            persist(sleep=sleep)
+            if source == "Gelbooru":
+                st.caption(f"⏸ Zusätzlich pausiert Gelbooru automatisch {core.GB_PAUSE_SECS} Sekunden nach je "
+                           f"{core.GB_PAUSE_EVERY} geladenen Dateien.")
+                _g1, _g2 = st.columns(2)
+                gb_user = _g1.text_input("Gelbooru User-ID (optional)", value=SAVED.get("gb_user", ""))
+                gb_key = _g2.text_input("Gelbooru API-Key (optional)", value=SAVED.get("gb_key", ""),
+                                        type="password",
+                                        help="Nicht nötig: ohne Konto und ohne Key lädt das Tool über die normalen "
+                                             "Webseiten. Nur ausfüllen, wenn du die API nutzen willst. "
+                                             "Wird in settings.json gespeichert.")
+                persist(gb_user=gb_user.strip(), gb_key=gb_key.strip())
+            if source != "TikTok":
+                root_field()
 
         # ---- TikTok: Anmeldung ----
         if source == "TikTok":
@@ -878,7 +993,7 @@ with col_left:
             with st.expander("🔍 Preload: vor dem Download auswählen", expanded=bool(
                     st.session_state.get("gb_pre_posts"))):
                 st.caption("Lädt Vorschaubilder ungesehener Posts in die Galerie rechts. Dort anhaken und "
-                           "'⬇ Download checked' klicken.")
+                           "'⬇ Angehakte laden' klicken.")
                 pre_pages = st.number_input("Seiten vorladen (nur ungesehene)", 1, 20, 2, key="gb_pre_pages")
                 c_pre, c_clear = st.columns(2)
                 _pre_job = core.build_gelbooru(gb_tags, want_videos, want_images)
@@ -921,10 +1036,6 @@ with col_left:
                     st.session_state["gb_pre_gen"] = st.session_state.get("gb_pre_gen", 0) + 1
                     st.success("Preload geleert – Posts erscheinen beim nächsten Mal wieder.")
 
-        go = st.button("⬇ Download starten", type="primary", width="stretch")
-        start = go and source == "TikTok"
-        cd_btn = go and source != "TikTok"
-
         # ---- Verlauf ----
         with st.expander("🕘 Download-Verlauf", expanded=False):
             _hist = core.history_load()
@@ -941,7 +1052,7 @@ with col_left:
                 st.dataframe(_rows, hide_index=True, width="stretch",
                              height=min(240, 45 + 35 * len(_rows)))
                 _hi = st.selectbox("Eintrag", list(range(len(_rows))), key="hist_pick",
-                                   format_func=lambda i: f"{_rows[i]['Zeit']} · {_rows[i]['Quelle']} · "
+                                   format_func=lambda i, _rows=_rows: f"{_rows[i]['Zeit']} · {_rows[i]['Quelle']} · "
                                                          f"{_rows[i]['Link / Account']}")
                 _h1, _h2 = st.columns([3, 2])
                 _h1.button("↻ Nur Neues nachladen", on_click=redo_cb, args=(_hi,), width="stretch",
@@ -951,11 +1062,73 @@ with col_left:
                            key="hist_clear")
 
     # ======================================================================
+    # Reiter: Neues (Kanäle und Abos)
+    # ======================================================================
+    with tab_new:
+        _cm = st.session_state.pop("chan_msg", None)
+        if _cm:
+            (st.success if _cm[0] == "ok" else st.warning)(_cm[1])
+        with st.expander("👥 Meine TikTok-Kanäle", expanded=True):
+            _chs = chan.channels()
+            st.caption("Liste der Kanäle, denen du folgst. Das Tool prüft sie und lädt nur, was du noch nicht hast."
+                       + (f" In der Liste: {len(_chs)}." if _chs else ""))
+            if _chs:
+                _depth = st.number_input("Wie viele der neuesten Videos je Kanal ansehen?", 5, 500,
+                                         int(SAVED.get("chan_depth", 30)), step=5, key="chan_depth",
+                                         help="Mehr dauert länger. 30 reicht, wenn du regelmäßig prüfst.")
+                persist(chan_depth=int(_depth))
+                st.button(f"🔍 Alle prüfen ({len(_chs)})", key="chan_check", type="primary", width="stretch",
+                          on_click=chan_check_cb, args=([c["name"] for c in _chs],))
+                st.button("📋 Kanal-Liste zeigen", key="chan_show", width="stretch", on_click=view_cb,
+                          args=("channels",))
+            with st.popover("➕ Kanäle hinzufügen", width="stretch"):
+                st.markdown("**1. Direkt von TikTok**")
+                chan_fetch = st.button("👥 Folge-ich-Liste abrufen", key="chan_fetch", width="stretch",
+                                       help="Nutzt die Cookies aus '⬇ Download → 🍪 TikTok-Anmeldung'.")
+                st.caption("Braucht die TikTok-Anmeldung (Reiter Download). TikTok sperrt das manchmal, dann Weg 2.")
+                st.markdown("**2. Aus dem TikTok-Datenexport**")
+                st.caption("In der TikTok-App unter Einstellungen → Konto → Daten herunterladen anfordern "
+                           "(Format JSON), dann die Datei hier hineinziehen. Auch möglich: eine .txt mit einem "
+                           "Namen pro Zeile.")
+                _up = st.file_uploader("Export-Datei", type=["zip", "json", "txt"], key="chan_file",
+                                       label_visibility="collapsed")
+                if _up is not None and st.session_state.get("chan_file_done") != _up.file_id:
+                    st.session_state.chan_file_done = _up.file_id
+                    try:
+                        chan_add(chan.parse_export(_up.getvalue(), _up.name), "in der Datei steht keine Liste "
+                                                                              "'Following'")
+                    except RuntimeError as e:
+                        st.session_state.chan_msg = ("warn", str(e))
+                    st.rerun()
+                st.markdown("**3. Schon geladene Accounts**")
+                st.button("📁 Aus dem Hauptordner übernehmen", key="chan_local", width="stretch",
+                          on_click=chan_local_cb)
+
+        _abos = extra.abos()
+        with st.expander("🔔 Abos", expanded=True):
+            st.caption("Gemerkte Accounts, Alben und Suchen: ein Klick lädt überall nur Neues."
+                       + ("" if _abos else " Noch leer. Im Reiter '⬇ Download' ausfüllen und '🔔 Als Abo merken' "
+                                           "klicken."))
+            if _abos:
+                st.button("🔄 Alle auf Neues prüfen", type="primary", width="stretch", key="abo_all",
+                          on_click=abo_run_cb)
+                with st.container(height=min(320, 30 + 78 * len(_abos)), border=True):
+                    for _a in _abos:
+                        _a1, _a2, _a3 = st.columns([6, 1, 1], vertical_alignment="center", gap="small")
+                        _info = ("noch nie geprüft" if not _a.get("last") else
+                                 f"{_a['last']} · " + (f"⚠️ {_a['error']}" if _a.get("error") else f"{_a['new']} neu"))
+                        _a1.markdown(f"**{esc(_a['label'])}** · {_a['source']}")
+                        _a1.caption(esc(f"{_info} · {rel(_a['target'])}"))
+                        _a2.button("🔄", key=f"abo_run::{_a['id']}", on_click=abo_run_cb, args=(_a["id"],),
+                                   help="Auf Neues prüfen", width="stretch")
+                        _a3.button("✕", key=f"abo_rm::{_a['id']}", on_click=extra.abo_remove, args=(_a["id"],),
+                                   help="Abo entfernen (Dateien bleiben)", width="stretch")
+
+    # ======================================================================
     # Reiter: Medien
     # ======================================================================
     selected_folders: list[Path] = []
     tree: list[tuple[Path, int]] = []
-    shots_go = False
     shot_videos: list[str] = []
     with tab_media:
         # ---- Medien laden ----
@@ -976,46 +1149,37 @@ with col_left:
                 f2.button("Keine Ordner", on_click=set_all_folders, args=(False,), width="stretch")
                 with st.container(height=240, border=True):
                     for folder, depth in tree:
-                        n = len(core.list_media(folder, False))
-                        name = folder.name if depth else f"{folder.name} (Hauptordner)"
+                        n = core.scan_dir(folder)[1]
+                        name = esc(folder.name) + ("" if depth else " (Hauptordner)")
                         _icon = ("🖼" if folder.name == core.PICS_DIRNAME else
                                  "📸" if core.is_shots_dir(folder.name) else "📁")
                         if _tree_checkbox(f"{_icon} {name} · {n} Dateien", keys[folder], depth):
                             selected_folders.append(folder)
-                st.caption(f"{len(selected_folders)} Ordner gewählt. Danach rechts in der Galerie mit 👍 👎 ⭐ "
-                           "markieren.")
-            incl = st.session_state.incl_sub
-            st.button(("✅ Unterordner einbezogen (klicken zum Ausschalten)" if incl
-                       else "📂 Auch Unterordner einbeziehen"),
-                      key="sub_left", on_click=toggle_sub, width="stretch",
-                      help="Aus: nur Dateien direkt in den angehakten Ordnern ('pics' nur, wenn der Ordner "
-                           "selbst angehakt ist). An: alle Videos und Bilder in allen Unterordnern. Gilt sofort "
-                           "für das geladene Material.")
+                tree_hint(tree)
+            sub_button("sub_left")
             _l1, _l2 = st.columns(2)
-            _l1.button("🗂 Gewählte Ordner laden", type="primary", width="stretch",
-                       on_click=load_cb, args=([str(f) for f in selected_folders], False))
+            _l1.button(f"🗂 {len(selected_folders)} Ordner laden", type="primary", width="stretch", key="media_load",
+                       disabled=not selected_folders, on_click=load_cb, args=([str(f) for f in selected_folders], False))
             _l2.button(
                 "⭐ Nur Markiertes laden", width="stretch",
                 on_click=load_cb, args=([str(f) for f in selected_folders] or [str(f) for f, _ in tree], True),
                 help="Lädt nur Videos und Bilder, die du mit 👍 👎 oder ⭐ markiert hast. Ist kein Ordner "
                      "gewählt, werden alle Ordner unterhalb des Hauptordners durchsucht.")
+            folder_buttons("📁 Anderen Ordner im Explorer laden", "pick_media", "Ordner mit Medien wählen", _root_dir(),
+                           load_folder, help="Lädt einen beliebigen Ordner, auch außerhalb des Hauptordners.")
 
         # ---- Screenshots ----
         with st.expander("📸 Screenshots aus Videos", expanded=False):
-            shots_n = st.number_input(
-                "Anzahl Screenshots pro Video", 1, 200, int(SAVED.get("shots_n", 10)), step=1, key="shots_n_in",
-                help="Gleichmäßig über das Video verteilt. Beispiel: 10 Bilder bei 20 Sekunden = alle 2 Sekunden "
-                     "eines (jeweils in der Mitte ihres Abschnitts, also nie das allererste/letzte Bild).")
-            persist(shots_n=int(shots_n))
-            _apply_reset("shots_over")
-            shots_over = st.checkbox("Vorhandene Screenshots neu erzeugen", key="shots_over",
-                                     help="Gilt nur für den nächsten Lauf (wird danach wieder ausgeschaltet). Aus: "
-                                          "Videos, die schon genau diese Anzahl Screenshots haben, werden "
-                                          "übersprungen.")
+            st.markdown("**Welche Videos?**")
+            folder_buttons("📁 Ordner mit Videos im Explorer wählen", "pick_shot_videos",
+                           "Ordner mit Videos für Screenshots wählen", _root_dir(), set_shot_videos,
+                           help="Lädt den Ordner in die Galerie und hakt alle Videos darin an. Einzelne kannst du "
+                                "danach wieder abwählen.")
+            sub_button("sub_shots")
             _ml = set(st.session_state.media_list)
             shot_videos = [p for p in st.session_state.shot_sel if p in _ml]
             if not st.session_state.media_list:
-                st.caption("Lade zuerst Medien (oben). Danach setzt du in der Galerie unter jedem Video den Haken "
+                st.caption("Oder lade Medien (oben). Danach setzt du in der Galerie unter jedem Video den Haken "
                            "'📸 Screenshots'.")
             else:
                 st.markdown(f"**Markierte Videos: {len(shot_videos)}**")
@@ -1026,12 +1190,9 @@ with col_left:
                     with st.container(height=min(220, 48 + 38 * len(shot_videos)), border=True):
                         for _v in shot_videos:
                             _v1, _v2 = st.columns([6, 1], vertical_alignment="center")
-                            _v1.caption(f"🎬 {rel(_v)}")
+                            _v1.caption(f"🎬 {esc(rel(_v))}")
                             _v2.button("✕", key=f"shot_rm::{_v}", on_click=shot_remove_cb, args=(_v,),
                                        width="stretch", help="Haken entfernen")
-                    _outs = sorted({rel(core.shots_folder(p)) for p in shot_videos})
-                    st.caption("Ablage: " + " · ".join(_outs[:4]) + (f" · … (+{len(_outs) - 4})"
-                                                                     if len(_outs) > 4 else ""))
                 with st.popover("☑ Mehrere Videos auf einmal anhaken", width="stretch"):
                     st.caption("Setzt den Haken '📸 Screenshots' bei vielen Videos gleichzeitig.")
                     st.button("Alle Videos dieser Galerie-Seite anhaken", on_click=shot_select_cb, args=("page",),
@@ -1042,21 +1203,52 @@ with col_left:
                               key="shot_all_loaded", width="stretch")
                 st.button("Alle Haken entfernen", on_click=shot_select_cb, args=("none",), key="shot_none",
                           width="stretch", disabled=not shot_videos)
+            st.markdown("**Wohin speichern?**")
+            shots_out = SAVED.get("shots_out", "")
+            folder_buttons("📁 Speicherort im Explorer wählen", "pick_shots_out", "Speicherort für Screenshots wählen",
+                           shots_out or _root_dir(), set_saved_dir, ("shots_out",),
+                           help="Darin entsteht je Videoordner ein Ordner '<Ordnername>_Screenshots'. Wird gespeichert.")
+            if shots_out:
+                chosen_folder(shots_out, "clear_shots_out", set_saved_dir, ("", "shots_out"))
+            else:
+                st.caption("Standard: im Ordner des jeweiligen Videos.")
+            if shot_videos:
+                # ein Video je Ordner genügt (bei vielen Videos sonst langsam)
+                _outs = sorted({rel(core.shots_folder(p, shots_out))
+                                for p in {Path(v).parent: v for v in shot_videos}.values()})
+                st.caption("Ablage: " + " · ".join(_outs[:4]) + (f" · … (+{len(_outs) - 4})"
+                                                                 if len(_outs) > 4 else ""))
             if not core.find_ffmpeg():
                 st.warning("ffmpeg wurde nicht gefunden. Das Paket 'imageio-ffmpeg' wird beim Start aus "
                            "requirements.txt installiert (Programm neu starten) oder ffmpeg im PATH einrichten.")
-            shots_go = st.button(f"📸 Screenshots für {len(shot_videos)} markierte Videos extrahieren",
-                                 type="primary", width="stretch",
-                                 key="shots_go", disabled=not shot_videos)
+            st.markdown("**Wie viele?**")
+            shots_n = st.number_input(
+                "Anzahl Screenshots pro Video", 1, 200, int(SAVED.get("shots_n", 10)), step=1, key="shots_n_in",
+                help="Gleichmäßig über das Video verteilt. Beispiel: 10 Bilder bei 20 Sekunden = alle 2 Sekunden "
+                     "eines (jeweils in der Mitte ihres Abschnitts, also nie das allererste/letzte Bild).")
+            persist(shots_n=int(shots_n))
+            shots_over = st.checkbox("Vorhandene Screenshots neu erzeugen", key="shots_over",
+                                     help="Gilt nur für den nächsten Lauf (wird danach wieder ausgeschaltet). Aus: "
+                                          "Videos, die schon genau diese Anzahl Screenshots haben, werden "
+                                          "übersprungen.")
+            st.button("📸 Screenshots aus " + count(len(shot_videos), "Video", "Videos") + " erstellen", type="primary",
+                      width="stretch", key="shots_go", disabled=not shot_videos, on_click=shots_cb,
+                      args=(shot_videos, int(shots_n), bool(shots_over), shots_out))
 
         # ---- Metadaten ----
         with st.expander("🏷 Metadaten (Tags auslesen & kategorisieren)", expanded=False):
-            st.caption("Liest alle Metadaten der oben unter 'Medien laden' angehakten Ordner (Unterordner je nach "
-                       "Schalter dort); ist nichts angehakt, das geladene Material. Quellen: `tags.json`, in die "
+            meta_dir = st.session_state.get("meta_dir", "")
+            folder_buttons("📁 Ordner im Explorer wählen", "pick_meta", "Ordner für die Metadaten wählen",
+                           meta_dir or _root_dir(), set_meta_dir)
+            if meta_dir:
+                chosen_folder(meta_dir, "clear_meta", set_meta_dir, ("",))
+            sub_button("sub_meta")
+            st.caption("Liest den hier gewählten Ordner. Ohne Auswahl: die oben unter 'Medien laden' angehakten "
+                       "Ordner, sonst das geladene Material. Quellen: `tags.json`, in die "
                        "Datei eingebettete Stichwörter (XMP / Video-Metadaten), Auflösung, Dauer, Größe.")
             _m1, _m2 = st.columns(2)
             _m1.button("🔍 Metadaten auslesen", type="primary", width="stretch", key="meta_read",
-                       on_click=meta_read_cb, args=([str(f) for f in selected_folders],))
+                       on_click=meta_read_cb, args=([meta_dir] if meta_dir else [str(f) for f in selected_folders],))
             _metas = st.session_state.get("meta_list", [])
             _m2.button("🏷 Fehlende Kategorien ergänzen", width="stretch", key="meta_fill",
                        on_click=meta_fill_cb, disabled=not _metas,
@@ -1117,10 +1309,8 @@ with col_left:
                     _pick = st.selectbox("Alle Metadaten einer Datei", list(range(len(_hits))), key="meta_pick",
                                          format_func=lambda i: _hits[i]["name"])
                     st.json(_hits[_pick], expanded=False)
-                    import csv as _csv
-                    import io as _io
-                    _buf = _io.StringIO()
-                    _w = _csv.DictWriter(_buf, fieldnames=list(_rows[0]), delimiter=";")
+                    _buf = io.StringIO()
+                    _w = csv.DictWriter(_buf, fieldnames=list(_rows[0]), delimiter=";")
                     _w.writeheader()
                     _w.writerows(_rows)
                     _d1, _d2 = st.columns(2)
@@ -1128,6 +1318,56 @@ with col_left:
                                         width="stretch", key="meta_csv")
                     _d2.download_button("⬇ Alles (.json)", json.dumps(_hits, ensure_ascii=False, indent=1),
                                         "metadaten.json", width="stretch", key="meta_json")
+
+    # ======================================================================
+    # Reiter: Aufräumen
+    # ======================================================================
+    with tab_clean:
+        _ml_all = st.session_state.media_list
+        if not _ml_all:
+            st.info("Lade zuerst Medien im Reiter '🗂 Medien'. Aufräumen und Duplikate arbeiten mit dem geladenen "
+                    "Material.")
+        with st.expander("🧹 Nach Bewertung aufräumen", expanded=True):
+            cl_what = st.selectbox("Welche Medien?", list(CLEAN_WHAT), key="cl_what")
+            cl_how = CLEAN_HOW[st.radio("Was soll passieren?", list(CLEAN_HOW), key="cl_how", horizontal=True)]
+            cl_dest = SAVED.get("clean_dest", "")
+            if cl_how != "trash":
+                folder_buttons("📁 Zielordner im Explorer wählen", "pick_clean", "Zielordner wählen",
+                               cl_dest or _root_dir(), set_saved_dir, ("clean_dest",),
+                               help="Markierungen und Tags wandern mit. Vorhandene Dateien werden nie überschrieben.")
+                if cl_dest:
+                    chosen_folder(cl_dest, "clear_clean", set_saved_dir, ("", "clean_dest"))
+            _c: dict = {}
+            cl_hits = [p for p in _ml_all if CLEAN_WHAT[cl_what](core.find_label(p, _c) or {})]
+            st.caption(f"Trifft auf **{len(cl_hits)}** von {len(_ml_all)} geladenen Medien zu.")
+            st.button({"trash": f"🗑 {len(cl_hits)} in den Papierkorb …", "copy": f"📋 {len(cl_hits)} kopieren",
+                       "move": f"➡ {len(cl_hits)} verschieben …"}[cl_how], key="cl_go", type="primary", width="stretch",
+                      disabled=not cl_hits or (cl_how != "trash" and not cl_dest), on_click=plan_cb,
+                      args=(cl_how, cl_hits, cl_dest))
+        with st.expander("👯 Duplikate finden", expanded=False):
+            dup_level = st.selectbox("Wie ähnlich?", list(extra.DUP_LEVELS), index=1, key="dup_level",
+                                     help="'Fast gleich' findet auch andere Auflösungen und Komprimierungen. 'Ähnlich' "
+                                          "zeigt mehr, aber auch Varianten, die keine echten Duplikate sind.")
+            st.button("👯 Duplikate suchen", type="primary", width="stretch", key="dup_go", disabled=len(_ml_all) < 2,
+                      on_click=dup_go_cb, args=(dup_level,), help="Läuft im Hintergrund.")
+            if st.session_state.get("dupes"):
+                st.button(f"Ergebnis zeigen ({len(st.session_state.dupes)} Gruppen)", width="stretch", key="dup_show",
+                          on_click=view_cb, args=("dupes",))
+        with st.expander("📊 Statistik je Account", expanded=False):
+            if st.button("📊 Hauptordner auswerten", width="stretch", key="stat_go"):
+                with st.spinner("Zähle …"):
+                    _sr = _root_dir()
+                    st.session_state.stats = (rel(_sr), extra.stats(_sr))
+            if st.session_state.get("stats"):
+                _sn, _rows = st.session_state.stats
+                _all = {k: sum(r[k] for r in _rows) for k in ("Videos", "Bilder", "MB", "👍", "👎", "⭐")}
+                st.caption(f"{_sn}: {len(_rows)} Accounts · {_all['Videos']} Videos · {_all['Bilder']} Bilder · "
+                           f"{_all['MB'] / 1024:.1f} GB · 👍 {_all['👍']} · 👎 {_all['👎']} · ⭐ {_all['⭐']}")
+                if _rows:
+                    st.dataframe(_rows, hide_index=True, width="stretch", column_config={
+                        "👍-Quote": st.column_config.ProgressColumn(
+                            "👍-Quote", min_value=0, max_value=100, format="%d%%",
+                            help="Anteil 👍 an allen mit 👍 oder 👎 bewerteten Medien")})
 
 # Meldung zum Laden von Material (das Laden selbst passiert im Callback load_cb)
 _lm = st.session_state.pop("load_msg", None)
@@ -1141,20 +1381,31 @@ if _lm:
             _cache: dict = {}
             _marked = sum(1 for p in st.session_state.media_list if core.find_label(p, _cache))
             _np = max(1, -(-len(st.session_state.media_list) // PAGE_SIZE))
-            st.success(f"{len(st.session_state.media_list)} Dateien geladen ({_np} Seiten), davon {_marked} von dir "
+            st.success(f"{len(st.session_state.media_list)} Dateien geladen ({_np} Seite{'n' if _np != 1 else ''}), davon {_marked} von dir "
                        "markiert.")
 
-for _kind, _msg in st.session_state.pop("shots_report", []) or []:
+_pm = st.session_state.pop("pick_msg", None)
+if _pm:
+    with progress_area:
+        st.warning(_pm)
+
+for _kind, _msg in st.session_state.pop("report", []):
     with progress_area:
         getattr(st, _kind)(_msg)
 
-# 'Nur Neues nachladen' (einmalig) – schon hier, damit die Galerie weiß, dass gleich ein Download läuft
-_redo = st.session_state.pop("redo_job", None)
-if _redo:
-    if _redo.get("source") == "tiktok":
-        start = True
-    else:
-        cd_btn = True
+# Rückfrage vor Papierkorb und Verschieben
+_plan = st.session_state.get("plan")
+if _plan and not _plan["go"]:
+    with progress_area.container(border=True):
+        _n = len(_plan["paths"])
+        st.warning(f"**{_n} Dateien in den Papierkorb legen?**" if _plan["how"] == "trash" else
+                   f"**{_n} Dateien verschieben nach** {esc(_plan['dest'])} **?**")
+        with st.expander("Dateien ansehen"):
+            st.code("\n".join(rel(p) for p in _plan["paths"][:300]) + (f"\n… und {_n - 300} weitere" if _n > 300
+                                                                       else ""), language=None)
+        _y, _x = st.columns(2)
+        _y.button("✅ Ja, ausführen", key="plan_yes", type="primary", width="stretch", on_click=plan_go_cb)
+        _x.button("Abbrechen", key="plan_no", width="stretch", on_click=plan_cancel_cb)
 
 
 # ==========================================================================
@@ -1190,34 +1441,41 @@ with col_right:
                             checked.add(p["id"])
                         else:
                             checked.discard(p["id"])
-            if st.button(f"⬇ Download checked ({len(checked)})", type="primary", width="stretch",
+            if st.button(f"⬇ Angehakte laden ({len(checked)})", type="primary", width="stretch",
                          key="gb_dl_checked"):
                 if not checked:
                     st.warning("Bitte mindestens einen Post anhaken.")
                 else:
                     # startet den Download direkt (Ablauf unten), Zielordner/Typ werden dort geprüft
                     st.session_state["gb_force_ids"] = [p["id"] for p in pre_posts if p["id"] in checked]
-                    cd_btn = True
+                    go = True
             st.divider()
 
-        _busy = bool(cd_btn or start)
-        f_marked, f_kind, f_props, f_sort = "Alle", "Alle", [], "Name"
+        f_marked, f_kind, f_props, f_sort, f_stars, f_tags = "Alle", "Alle", [], "Name", 0, []
         if st.session_state.media_list:
             _n_all = len(st.session_state.media_list)
-            t1, t2 = st.columns([1, 1], vertical_alignment="center")
+            t1, t3, t2 = st.columns([1, 1, 1], vertical_alignment="center")
             with t1.popover("🔎 Filter & Sortierung", width="stretch"):
                 f_marked = st.selectbox("Markierung", ["Alle", "Markiert", "Unmarkiert"], key="flt_marked")
                 f_kind = st.selectbox("Typ", ["Alle", "Videos", "Bilder"], key="flt_kind")
                 f_sort = st.selectbox("Sortierung", core.FILTER_SORTS, key="flt_sort")
                 f_props = st.multiselect("Eigenschaften (alle müssen zutreffen)", list(core.FILTER_PROPS),
                                          key="flt_props", placeholder="Eigenschaft wählen …")
+                f_stars = st.selectbox("Mindestens Sterne", list(range(6)), key="flt_stars",
+                                       format_func=lambda n: "★" * n or "egal")
+                f_tags = st.multiselect("Eigene Tags (alle müssen zutreffen)", SAVED.get("my_tags", []), key="flt_tags",
+                                        placeholder="Tag wählen …")
                 st.caption("Filter und Sortierung betreffen nur die Anzeige.")
             st.session_state.media_shown = core.filter_media(
-                st.session_state.media_list, f_marked, f_kind, f_props, f_sort)
-            if st.session_state.get("view") != "media" and not _busy:
-                t2.button("↩ Zur Medienliste", on_click=show_media_view, width="stretch")
+                st.session_state.media_list, f_marked, f_kind, f_props, f_sort, f_stars, f_tags)
+            t3.button("⚡ Schnell bewerten", key="qr_start", width="stretch", on_click=quick_start_cb, args=(True,),
+                      disabled=not st.session_state.media_shown,
+                      help="Ein Medium nach dem anderen, groß und per Tastatur. Zeigt alles Unbewertete passend zu "
+                           "den Filtern.")
+            if st.session_state.get("view") != "media":
+                t2.button("↩ Zur Medienliste", on_click=view_cb, args=("media",), width="stretch")
             else:
-                _act = sum(1 for x in (f_marked != "Alle", f_kind != "Alle", bool(f_props)) if x)
+                _act = sum(1 for x in (f_marked != "Alle", f_kind != "Alle", bool(f_props), f_stars, bool(f_tags)) if x)
                 t2.caption(f"{len(st.session_state.media_shown)} von {_n_all} angezeigt"
                            + (f" · {_act} Filter aktiv" if _act else ""))
         else:
@@ -1228,191 +1486,432 @@ with col_right:
 
 def show_media():
     """Geladenes Material (gefiltert) seitenweise mit Markierknöpfen."""
-    sig = ("media", hash(tuple(st.session_state.media_list)), f_marked, f_kind, tuple(f_props), f_sort)
+    sig = ("media", hash(tuple(st.session_state.media_list)), f_marked, f_kind, tuple(f_props), f_sort,
+           f_stars, tuple(f_tags))
     show_page(nav_top, gallery_area, st.session_state.media_shown or [], sig, marks=True,
               empty_msg="Kein Medium passt zu den Filtern. Filter lockern unter '🔎 Filter & Sortierung'.")
 
 
+@st.fragment
+def quick_view():
+    """⚡ Ein Medium groß, Bewertung per Knopf oder Taste, dann automatisch das nächste. Als Fragment wird dabei nur
+    dieser Bereich neu aufgebaut (schnell, auch bei großen Ordnern)."""
+    items, i = st.session_state.get("qr_list", []), st.session_state.get("qr_idx", 0)
+    while i < len(items) and not Path(items[i]).is_file():
+        i += 1
+    if i >= len(items):
+        st.success("🎉 Alles durch! Aussortieren kannst du jetzt links unter '🧹 Aufräumen'." if items
+                   else "Hier gibt es nichts zu bewerten (alles schon bewertet oder ausgefiltert).")
+        c1, c3, c2 = st.columns(3)
+        c3.button("🔁 Alle angezeigten", key="qr_all", on_click=quick_start_cb, args=(False,), width="stretch",
+                  help="Auch schon Bewertetes noch einmal durchgehen.")
+        if items:
+            c1.button("◀ Nochmal zurück", key="qr_back", on_click=quick_go_cb, args=(len(items) - 1,), width="stretch")
+        if c2.button("↩ Zur Galerie", key="qr_end", on_click=view_cb, args=("media",), width="stretch"):
+            st.rerun()
+        return
+    path = items[i]
+    lab = core.find_label(path) or {}
+    with st.container(key="quick"):
+        core.set_progress(st.progress(0.0), i / len(items), f"{i + 1} von {len(items)} · {esc(Path(path).name)}")
+        show_medium(path, f"quick{i}")
+        cols = st.columns(5, gap="small")
+        man = lab.get("manual")
+        for c, k, txt, on, mark in (
+                (cols[0], "back", "◀ Zurück", False, None), (cols[1], "down", "👎  ←", man == "down", {"manual": "down"}),
+                (cols[2], "up", "👍  →", man == "up", {"manual": "up"}),
+                (cols[3], "fav", "⭐  ↑", lab.get("fav"), {"fav": True}), (cols[4], "skip", "Weiter  ↓", False, {})):
+            if mark is None:
+                c.button(txt, key=f"qr_{k}", on_click=quick_go_cb, args=(i - 1,), disabled=i == 0, width="stretch",
+                         help="Rücktaste")
+            else:
+                c.button(txt, key=f"qr_{k}", on_click=quick_cb, args=(i,), kwargs=mark, width="stretch",
+                         type="primary" if on else "secondary")
+        cols = st.columns([1, 1, 1, 1, 1, 1, 1], gap="small")
+        for n in range(1, 6):
+            cols[n - 1].button(f"{n} ★", key=f"qr_s{n}", on_click=quick_cb, args=(i,), kwargs={"stars": n},
+                               type="primary" if lab.get("stars") == n else "secondary", width="stretch")
+        with cols[5]:
+            more_menu(path, lab, "quick")
+        if cols[6].button("✕", key="qr_end", on_click=view_cb, args=("media",), width="stretch",
+                          help="Schnell-Bewertung beenden"):
+            st.rerun()
+        st.caption("Tasten: ← 👎 · → 👍 · ↑ ⭐ · 1–5 Sterne · ↓ oder Leertaste weiter · Rücktaste zurück. Jede Bewertung "
+                   "springt zum nächsten Medium.")
+
+
+@st.fragment
+def dupes_view():
+    """Gruppen gleicher Medien nebeneinander; angehakte wandern nach Rückfrage in den Papierkorb."""
+    groups, sel = st.session_state.get("dupes") or [], st.session_state.dup_sel
+    if not groups:
+        st.success("Keine Duplikate gefunden.")
+        return
+    n_pages = -(-len(groups) // DUP_PAGE)
+    page = min(st.session_state.get("dup_page", 1), n_pages)
+    part = groups[(page - 1) * DUP_PAGE: page * DUP_PAGE]
+    present = [x["path"] for g in groups for x in g["items"] if x["path"] in sel]
+    st.markdown(f"**{count(len(groups), 'Gruppe', 'Gruppen')}** · {count(len(present), 'Datei', 'Dateien')} angehakt")
+    exact = [g for g in groups if g["exact"]]
+    b1, b2, b3 = st.columns(3, gap="small")
+    b1.button(f"☑ Identische ({len(exact)} Gruppen)", key="dup_exact", on_click=dup_suggest_cb, args=(exact,),
+              disabled=not exact, width="stretch", help="Hakt in allen Gruppen mit exakt gleichen Dateien alles außer "
+                                                        "dem besten Exemplar an.")
+    b2.button("☑ Diese Seite", key="dup_page_sel", on_click=dup_suggest_cb, args=(part,), width="stretch",
+              help="Hakt in allen Gruppen dieser Seite alles außer dem besten Exemplar an.")
+    b3.button("☐ Keine", key="dup_none", on_click=dup_none_cb, width="stretch")
+    if st.button(f"🗑 {len(present)} angehakte in den Papierkorb …", key="dup_trash", type="primary", width="stretch",
+                 disabled=not present, on_click=plan_cb, args=("trash", present)):
+        st.rerun()
+    cache: dict = {}
+    for gi, g in enumerate(part, (page - 1) * DUP_PAGE + 1):
+        with st.container(border=True):
+            h1, h2 = st.columns([2, 1], vertical_alignment="center")
+            h1.markdown(f"**Gruppe {gi}** · {'identische Dateien' if g['exact'] else 'fast gleich'}")
+            h2.button("☑ Alle außer dem besten", key=f"dup_g::{g['items'][0]['path']}", on_click=dup_suggest_cb,
+                      args=([g],), width="stretch")
+            if all(x["path"] in sel for x in g["items"]):
+                st.warning("In dieser Gruppe ist alles angehakt, es bliebe kein Exemplar übrig.")
+            for r in range(0, len(g["items"]), GRID_COLS):
+                for c, (i, x) in zip(st.columns(GRID_COLS), list(enumerate(g["items"]))[r: r + GRID_COLS]):
+                    with c:
+                        show_medium(x["path"], f"dup{gi}_{i}")
+                        lab = core.find_label(x["path"], cache) or {}
+                        marks = {"up": "👍", "down": "👎"}.get(lab.get("manual"), "") + ("⭐" if lab.get("fav") else "") \
+                            + "★" * lab.get("stars", 0)
+                        st.caption(("🏆 bestes · " if i == 0 else "") + f"{x['w']}×{x['h']} · {x['size'] / 1048576:.1f} MB "
+                                   + marks + f"  \n{esc(rel(x['path']))}")
+                        k = f"dup::{x['path']}"
+                        st.session_state[k] = x["path"] in sel
+                        st.checkbox("🗑 Aussortieren", key=k, on_change=dup_toggle_cb, args=(x["path"],))
+    if n_pages > 1:
+        p1, p2, p3 = st.columns([1, 2, 1])
+        p1.button("◀ Zurück", key="dup_prev", on_click=dup_page_cb, args=(page - 1,), disabled=page <= 1,
+                  width="stretch")
+        p2.markdown(f"<div class='tt-pageinfo'>Seite {page} von {n_pages}</div>", unsafe_allow_html=True)
+        p3.button("Weiter ▶", key="dup_next", on_click=dup_page_cb, args=(page + 1,), disabled=page >= n_pages,
+                  width="stretch")
+
+
+CHAN_SHOW = ["Alle", "Mit neuen Videos", "Schon geladene", "Noch nie geladen", "Nicht lesbar"]
+
+
+def _editor(rows, **kw):
+    """Tabelle; leere Felder als '–' (ältere Streamlit-Versionen kennen das nicht)."""
+    try:
+        return st.data_editor(rows, placeholder="–", **kw)
+    except TypeError:
+        return st.data_editor(rows, **kw)
+
+
+def channels_view():
+    """Tabelle der Kanäle mit Prüfergebnis; angehakte lassen sich prüfen, laden oder entfernen."""
+    root, chs = _root_dir(), chan.channels()
+    info = {c["name"]: chan.status(c["name"], root) for c in chs}
+    h1, h2 = st.columns([5, 1], vertical_alignment="center")
+    h1.markdown(f"### 👥 Meine Kanäle ({len(chs)})")
+    if h2.button("✕", key="chan_close", on_click=view_cb, args=("media",), width="stretch", help="Liste schließen"):
+        st.rerun()
+    if not chs:
+        st.info("Noch leer. Links im Reiter '🔔 Neues' über '➕ Kanäle hinzufügen' füllen.")
+        return
+    f1, f2 = st.columns(2)
+    show = f1.selectbox("Anzeigen", CHAN_SHOW, key="chan_filter")
+    find = f2.text_input("Suchen", key="chan_find", placeholder="Name …").strip().lower()
+    busy = any(j.active and j.spec["source"] == "kanäle" for j in jobs.snapshot())
+    if st.session_state.get("chan_preselect") and not busy:  # Prüfung fertig: Kanäle mit Neuem anhaken
+        st.session_state.chan_preselect = False
+        st.session_state.chan_sel = {n for n, x in info.items() if x["new"] and not x["never"]}
+    sel = st.session_state.setdefault("chan_sel", set())
+    sel &= set(info)
+    part = [c for c in chs if (find in c["name"].lower() or find in c.get("nick", "").lower()) and {
+        "Alle": True, "Mit neuen Videos": bool(info[c["name"]]["new"]), "Schon geladene": not info[c["name"]]["never"],
+        "Noch nie geladen": info[c["name"]]["never"], "Nicht lesbar": bool(info[c["name"]]["error"])}[show]]
+    s1, s2, s3 = st.columns(3)
+    if s1.button("☑ Alle angezeigten", key="chan_all", width="stretch"):
+        sel |= {c["name"] for c in part}
+        st.session_state.chan_gen = st.session_state.get("chan_gen", 0) + 1
+    if s2.button("☐ Keine", key="chan_none", width="stretch"):
+        sel.clear()
+        st.session_state.chan_gen = st.session_state.get("chan_gen", 0) + 1
+
+    def n_new(x):
+        return None if not x["checked"] or x["error"] else len(x["new"])
+
+    rows = [{"Kanal": c["name"], "Name": c.get("nick", ""), "Neu": n_new(x), "Ältere fehlen": len(x["older"])
+             if n_new(x) is not None else None, "Geladen": x["have"], "Neuestes geladen": x["last"],
+             "Stand": x["error"] or ("noch nicht geprüft" if not x["checked"] else "noch nie geladen" if x["never"]
+                                     else "neu, evtl. noch mehr" if x["new"] and x["full"] and not x["older"]
+                                     and len(x["new"]) >= x["seen"] else "neu" if x["new"] else "aktuell")}
+            for c in part for x in [info[c["name"]]]]
+    # Ändern sich die Zeilen, beginnt die Tabelle neu und übernimmt die bisherigen Haken
+    sig = hash((str(rows), st.session_state.get("chan_gen", 0)))
+    if st.session_state.get("chan_sig") != sig:
+        st.session_state.chan_sig, st.session_state.chan_base = sig, set(sel)
+    base = st.session_state.chan_base
+    if rows:
+        edited = _editor(
+            [{"✓": r["Kanal"] in base, **r} for r in rows], key=f"chan_table_{sig}", hide_index=True, width="stretch",
+            height=min(560, 40 + 35 * len(rows)), disabled=list(rows[0]), column_config={
+                "✓": st.column_config.CheckboxColumn("✓", width="small"),
+                "Neu": st.column_config.NumberColumn(help="Neuer als das neueste Video, das du geladen hast."),
+                "Ältere fehlen": st.column_config.NumberColumn(help="Ältere Videos, die du nicht hast."),
+                "Neuestes geladen": st.column_config.DatetimeColumn(format="DD.MM.YYYY", help="Datum des neuesten "
+                                                                    "Videos, das du von diesem Kanal hast.")})
+        for r in edited:
+            (sel.add if r["✓"] else sel.discard)(r["Kanal"])
+    else:
+        st.caption("Kein Kanal passt zur Auswahl.")
+    older = st.checkbox("Auch ältere fehlende Videos laden", key="chan_older",
+                        help="Aus: nur, was seit dem letzten Download dazugekommen ist. Von Kanälen, die du noch nie "
+                             "geladen hast, kommen alle gefundenen Videos.")
+    # älteste zuerst laden: Nach einem Stop gelten die restlichen weiterhin als neu
+    todo = {n: [v["url"] for v in sorted(info[n]["new"] + (info[n]["older"] if older else []),
+                                         key=lambda v: int(v["id"]))] for n in sorted(sel)}
+    todo = {n: u for n, u in todo.items() if u}
+    total = sum(map(len, todo.values()))
+    s3.markdown(f"<div class='tt-pageinfo'>{len(sel)} angehakt</div>", unsafe_allow_html=True)
+    st.button("⬇ " + count(total, "Video", "Videos") + " von " + count(len(todo), "Kanal", "Kanälen") + " laden", key="chan_load", type="primary", width="stretch",
+              disabled=not total, on_click=chan_load_cb, args=(todo,))
+    b1, b2 = st.columns(2)
+    b1.button(f"🔍 {len(sel)} angehakte prüfen", key="chan_check_sel", width="stretch", disabled=not sel or busy,
+              on_click=chan_check_cb, args=(sorted(sel),))
+    b2.button("🗑 Angehakte aus der Liste nehmen", key="chan_rm", width="stretch", disabled=not sel,
+              on_click=chan_remove_cb, args=(sorted(sel),), help="Entfernt nur den Eintrag, keine Dateien. Auf TikTok "
+                                                                 "folgst du dem Kanal weiter.")
+    if todo:
+        with st.expander("Welche Videos?"):
+            titles = {v["url"]: v for n in todo for v in info[n]["new"] + info[n]["older"]}
+            st.dataframe([{"Kanal": n, "Hochgeladen": chan.posted(titles[u]["id"]), "Titel": titles[u]["title"],
+                           "Link": u} for n, us in todo.items() for u in us][:1000], hide_index=True, width="stretch",
+                         column_config={"Link": st.column_config.LinkColumn("Link", display_text="ansehen"),
+                                        "Hochgeladen": st.column_config.DatetimeColumn(format="DD.MM.YYYY HH:mm")})
+
+
+def live_view():
+    """Während eines Downloads (solange kein anderes Material geladen ist): fertige Dateien erscheinen laufend."""
+    files = [f for j in jobs.snapshot() if j.download and j.id in st.session_state.live_ids for f in list(j.files)]
+    g = Gallery(st.container(), GRID_COLS)
+    for f in files[:PAGE_SIZE]:
+        g.add(f)
+    if len(files) > PAGE_SIZE:
+        st.info(f"… und {len(files) - PAGE_SIZE} weitere. Nach dem Download erscheinen alle auf Seiten zu je {PAGE_SIZE}.")
+    elif not files:
+        st.caption("Hier erscheint jede Datei, sobald sie heruntergeladen wurde.")
+
+
+def job_row(j, stop_help: str):
+    """Ein laufender oder wartender Auftrag mit ✕."""
+    a, b = st.columns([7, 1], vertical_alignment="center", gap="small")
+    a.markdown(f"**{esc(j.title)}**" if j.state == "läuft" else f"⏳ {esc(j.title)}")
+    b.button("✕", key=f"job_stop::{j.id}", on_click=jobs.stop, args=(j.id,), width="stretch", help=stop_help)
+
+
+def job_files(j):
+    """Hinweise und neue Dateien eines Auftrags."""
+    for n in j.notes:
+        st.caption(f"⚠️ {esc(n)}")
+    if j.files:
+        st.button("🖼 " + count(len(j.files), "neue Datei", "neue Dateien") + " in der Galerie zeigen",
+                  key=f"job_show::{j.id}", on_click=job_show_cb, args=(j.id,), width="stretch")
+
+
+def job_panel():
+    """Laufende, wartende und beendete Aufträge. Aktualisiert sich selbst, solange etwas läuft."""
+    ss, todo = st.session_state, jobs.snapshot()
+    run, wait = [j for j in todo if j.state == "läuft"], [j for j in todo if j.state == "wartet"]
+    for j in run:
+        with st.container(border=True):
+            job_row(j, "Stoppen")
+            st.progress(j.frac, text=esc(j.text) or None)
+            st.caption("Wird gestoppt …" if j.stop else esc(j.msg or "Startet …"))
+            job_files(j)
+    if wait:
+        with st.expander("⏳ " + count(len(wait), "Auftrag wartet", "Aufträge warten"), expanded=len(wait) <= 2):
+            for j in wait[:20]:
+                job_row(j, "Aus der Warteschlange nehmen")
+            if len(wait) > 20:
+                st.caption(f"… und {len(wait) - 20} weitere")
+    if len(run) + len(wait) > 1:
+        st.button("⏹ Alles stoppen", key="job_stop_all", on_click=jobs.stop, width="stretch")
+    done = [j for j in todo if not j.active][::-1]
+    if done:
+        last = done[0]
+        icon = {"fertig": "✅", "fehler": "❌"}
+        with st.expander(f"{icon.get(last.state, '⏹')} {esc(last.title)}: {esc(last.msg[:60])}"
+                         + (f" (+{len(done) - 1})" if len(done) > 1 else ""), expanded=last.state == "fehler"):
+            for j in done[:10]:
+                {"fertig": st.success, "fehler": st.error}.get(j.state, st.warning)(f"**{esc(j.title)}**: {esc(j.msg)}")
+                job_files(j)
+            st.button("Liste leeren", key="job_clear", on_click=jobs.clear_done, width="stretch")
+
+    # Ergebnisse übernehmen, die außerhalb dieses Bereichs erscheinen
+    again = ss.pop("job_rerun", False)
+    for j in todo:
+        if j.active or j.id not in ss.live_ids or j.download:
+            continue
+        ss.live_ids.discard(j.id)
+        again = True
+        if j.result is not None:  # Duplikatsuche
+            ss.dupes, ss.dup_sel, ss.dup_page = j.result, set(), 1
+            drop_missing()
+            if ss.get("view") != "quick":  # nicht mitten aus der Schnell-Bewertung reißen
+                ss.view = "dupes"
+    net = [j for j in todo if j.download and j.id in ss.live_ids]
+    if net and not any(j.active for j in net):
+        ss.live_ids -= {j.id for j in net}
+        again = True
+        if not ss.media_list and ss.get("view") != "channels":  # nichts anderes geladen: neue Dateien gleich zeigen
+            show_files_cb([f for j in net for f in j.files])
+    if again or ss.get("had_active") and not (run or wait):
+        ss.had_active = bool(run or wait)
+        st.rerun()
+    ss.had_active = bool(run or wait)
+
+
+def job_show_cb(job_id: int):
+    show_files_cb([f for j in jobs.snapshot() if j.id == job_id for f in j.files])
+    st.session_state.job_rerun = True
+
+
 def show_idle():
-    """Was die Galerie zeigt, wenn gerade nichts läuft."""
-    if st.session_state.get("view") == "media" and st.session_state.media_list:
-        show_media()
-    elif st.session_state.get("gallery_items"):  # abgebrochener Download: zuletzt geladene Dateien
-        _items = list(st.session_state["gallery_items"])
-        show_page(nav_top, gallery_area, _items, ("dl", hash(tuple(_items))), marks=False, empty_msg="")
+    """Was die Galerie zeigt."""
+    view = st.session_state.get("view")
+    if view == "quick":
+        with gallery_area:
+            quick_view()
+    elif view == "channels":
+        with gallery_area:
+            channels_view()
+    elif view == "dupes" and st.session_state.get("dupes") is not None:
+        with gallery_area:
+            dupes_view()
     elif st.session_state.media_list:
         show_media()
+    elif any(j.active and j.download for j in jobs.snapshot()):
+        with gallery_area:
+            st.fragment(live_view, run_every=4)()
     else:
         with gallery_area:
-            st.caption("Hier erscheint jedes Video, sobald es heruntergeladen wurde. Oder lade vorhandene "
-                       "Medien über '🗂 Medien → Medien laden' und markiere sie mit 👍 👎 ⭐.")
+            st.markdown("#### So geht's los")
+            st.markdown("1. **⬇ Download:** Quelle und Ziel wählen, starten. Die Dateien erscheinen hier.\n"
+                        "2. **🗂 Medien:** vorhandene Ordner in diese Galerie laden.\n"
+                        "3. **⚡ Schnell bewerten** erscheint dann über der Galerie.\n"
+                        "4. **🧹 Aufräumen:** Schlechtes und Doppeltes aussortieren.")
 
 
 # ==========================================================================
 # Ablauf
 # ==========================================================================
-def run_album_downloads() -> bool:
-    """Cyberdrop/Turbo/Bunkr/Gelbooru. Rückgabe: True, wenn ein Download lief (Galerie zeigt ihn)."""
-    jobs, bad = [], []  # (URL, Quelle, Ordnername)
-    _tgt, _wv, _wi, _lim = dl_target, want_videos, want_images, limit
-    _is_gb = source == "Gelbooru"
-    # Auswahl aus dem Preload gilt nur für genau diesen Lauf (auch wenn er gleich an einer Prüfung scheitert)
-    _force = None if _redo else st.session_state.pop("gb_force_ids", None)
-    if _redo:
-        jobs = [(_redo["url"], _redo["source"], _redo["label"])]
-        _tgt, _wv, _wi = Path(_redo["target"]), bool(_redo.get("videos", True)), bool(_redo.get("images", False))
-        _is_gb = _redo["source"] == "gelbooru"
-        _lim = limit_other
-    elif source == "Gelbooru":
-        r = (st.session_state.get("gb_pre_job") if _force
-             else core.build_gelbooru(gb_tags, want_videos, want_images))
-        if r:
-            jobs.append((r[0], "gelbooru", r[1]))
-    else:
-        for line in cd_urls.splitlines():
-            if line.strip():
-                r = core.parse_album_url(line)
-                if r:
-                    jobs.append((r[0], r[2], r[1]))
-                else:
-                    bad.append(line.strip())
-    _had_jobs = bool(jobs)
+def form_specs() -> list[dict]:
+    """Die Eingaben im Reiter Download als Liste von Aufträgen; fehlt etwas, erscheint ein Hinweis."""
+    specs, bad = [], []
     with progress_area:
-        if not (_wv or _wi):
-            jobs = []
+        if source == "TikTok":
+            root = resolve_path(out_root or "downloads")
+            for n in dict.fromkeys(core.clean_username(x) for x in raw_names.splitlines() if x.strip()):
+                specs.append({"source": "tiktok", "label": f"@{n}", "url": n, "target": str(root / n), "videos": True,
+                              "images": False, "limit": int(limit)})
+            if not specs:
+                st.warning("Bitte mindestens einen Account eingeben.")
+            return specs
+        if not (want_videos or want_images):
             st.warning("Bitte mindestens 🎬 Videos oder 🖼 Bilder auswählen.")
-        elif _tgt is None and jobs:
-            jobs = []
-            st.warning("Bitte im Reiter '⬇ Download' einen Zielordner anhaken, in den geladen werden soll.")
+            return []
+        found = []  # (URL, Quelle, Ordnername)
+        if source == "Gelbooru":
+            r = core.build_gelbooru(gb_tags, want_videos, want_images)
+            if r:
+                found.append((r[0], "gelbooru", r[1]))
+        else:
+            for line in cd_urls.splitlines():
+                r = core.parse_album_url(line) if line.strip() else None
+                if r:
+                    found.append((r[0], r[2], r[1]))
+                elif line.strip():
+                    bad.append(line.strip())
         if bad:
             st.warning("Kein gültiger Album-Link (erwartet: https://cyberdrop.xx/a/… oder "
                        "https://turbo.xx/a/… oder https://bunkr.xx/a/…): " + ", ".join(bad))
-        if not _had_jobs and not bad and (_wv or _wi):
+        elif not found:
             st.warning("Bitte mindestens einen Suchbegriff eingeben." if source == "Gelbooru"
                        else "Bitte mindestens einen Album-Link eingeben.")
-    if not jobs:
-        return False
-    gallery = Gallery(gallery_area, GRID_COLS, show_max=PAGE_SIZE)
-    extra = ({"user-id": (gb_user or SAVED.get("gb_user", "")).strip(),
-              "api-key": (gb_key or SAVED.get("gb_key", "")).strip()} if _is_gb else {})
-    for url, src, key in jobs:
-        with progress_area:
-            st.markdown(f"**{src} · {key}**")
-            bar, status, note = st.progress(0.0), st.empty(), st.empty()
-        try:
-            only = _force if src == "gelbooru" else None
-            if only:  # erledigte Auswahl abhaken; die Vorschau bleibt für weitere Downloads stehen
-                st.session_state["gb_pre_checked"] = set()
-                st.session_state["gb_pre_gen"] = st.session_state.get("gb_pre_gen", 0) + 1
-            done, folder, state = core.download_gallerydl(
-                url, src, key, out_root, _wv, _wi, sleep, int(_lim), extra,
-                bar, status, note, gallery, target_dir=_tgt, only_ids=only)
-            core.history_add({"source": src, "label": key, "url": url, "target": str(folder),
-                              "new": done, "skipped": state["skipped"], "ok": True,
-                              "videos": _wv, "images": _wi})
-            core.set_progress(bar, 1.0, f"{done} Dateien geladen")
-            adopt_gallery()
-            msg = f"Fertig: {done} neue Dateien, {state['skipped']} schon vorhanden. Ordner: {rel(folder)}."
-            if state.get("excluded"):
-                msg += f" {state['excluded']} wegen ausgeschlossener Tags übersprungen."
-            if state.get("wrongtype"):
-                msg += f" {state['wrongtype']} übersprungen (Typ nicht gewählt: Videos/Bilder)."
-            if state.get("nofile"):
-                msg += f" {state['nofile']} ohne ladbare Originaldatei."
-            if state.get("errors"):
-                msg += f" {state['errors']} Fehler beim Laden (Netzwerk?)."
-            if state.get("pauses"):
-                msg += f" {state['pauses']}× automatisch {core.GB_PAUSE_SECS} s pausiert."
-            status.success(msg)
-            if state.get("lowres"):
-                note.warning("Achtung: Bei diesen Bildern passt die Auflösung nicht zur Angabe der "
-                             "Seite: " + ", ".join(state["lowres"][:10]))
-        except Exception as e:  # noqa: BLE001
-            core.history_add({"source": src, "label": key, "url": url, "target": str(_tgt or ""),
-                              "new": 0, "skipped": 0, "ok": False, "error": str(e)[:200],
-                              "videos": _wv, "images": _wi})
-            status.error(f"Fehler bei {src} · {key}: {e}")
-            adopt_gallery()  # bis dahin geladene Dateien trotzdem übernehmen
-    return True
+        if found and dl_target is None:
+            st.warning("Bitte im Reiter '⬇ Download' einen Zielordner wählen, in den geladen werden soll.")
+            return []
+    return [{"source": src, "label": key, "url": url, "target": str(dl_target), "videos": want_videos,
+             "images": want_images, "limit": int(limit)} for url, src, key in found]
 
 
-def run_tiktok() -> bool:
-    names = ([core.clean_username(_redo["url"])] if _redo else
-             [core.clean_username(n) for n in raw_names.splitlines() if n.strip()])
-    if not names:
-        with progress_area:
-            st.warning("Bitte mindestens einen Account eingeben.")
-        return False
-    _lim = limit_tt
-    gallery = Gallery(gallery_area, GRID_COLS, show_max=PAGE_SIZE)
-    for name in names:
-        with progress_area:
-            st.markdown(f"**@{name}**")
-            bar, status, note = st.progress(0.0), st.empty(), st.empty()
-        try:
-            total, done, folder, state = core.download_account(
-                name, out_root, ck, int(_lim), sleep, bar, status, note, gallery
-            )
-            core.set_progress(bar, 1.0, f"{done} von {total} Videos geladen")
-            adopt_gallery()
-            core.history_add({"source": "tiktok", "label": f"@{name}", "url": name, "target": str(folder),
-                              "new": done, "skipped": max(0, total - done), "ok": True,
-                              "videos": True, "images": False})
-            status.success(f"Fertig: {done} neue Videos (von {total} gefunden). Ordner: {rel(folder)}")
-        except Exception as e:  # noqa: BLE001
-            core.history_add({"source": "tiktok", "label": f"@{name}", "url": name,
-                              "target": str(core.resolve_path(out_root) / name), "new": 0, "skipped": 0,
-                              "ok": False, "error": str(e)[:200], "videos": True, "images": False})
-            status.error(f"Fehler bei @{name}: {e}")
-            adopt_gallery()
-    return True
-
-
-def run_screenshots() -> None:
-    _vids = list(shot_videos)
-    with progress_area:
-        st.markdown(f"**📸 Screenshots · {len(_vids)} Videos × {int(shots_n)}**")
-        bar, status = st.progress(0.0), st.empty()
-    _made, _done, _errs = 0, 0, []
-    for _i, _v in enumerate(_vids):
-        core.set_progress(bar, _i / len(_vids), f"{_i + 1}/{len(_vids)}: {Path(_v).name}")
-        try:
-            _made += len(core.extract_screenshots(_v, int(shots_n), overwrite=bool(shots_over)))
-            _done += 1
-        except RuntimeError as e:
-            _errs.append(f"{Path(_v).name}: {e}")
-            if "ffmpeg nicht gefunden" in str(e):
-                break
-    core.set_progress(bar, 1.0, f"{_done} von {len(_vids)} Videos fertig")
-    _dirs = sorted({rel(core.shots_folder(p)) for p in _vids})
-    report = []
-    if _done:
-        report.append(("success", f"Screenshots fertig: {_done} Videos, {_made} Bilder. Ordner: "
-                       + ", ".join(_dirs[:4]) + (" …" if len(_dirs) > 4 else "")
-                       + " – zum Ansehen den 📸-Ordner unter 'Medien laden' anhaken."))
-    else:
-        report.append(("error", "Es wurden keine Screenshots erzeugt."))
-    if _errs:
-        report.append(("warning", "Nicht verarbeitet:\n\n" + "\n".join(f"- {x}" for x in _errs[:10])))
-    if shots_over:  # Einmal-Schalter zurücksetzen; Ergebnis nach dem Neuaufbau anzeigen
-        _reset_later("shots_over")
-        st.session_state.shots_report = report
+def start_downloads() -> None:
+    # Auswahl aus dem Preload gilt nur für genau diesen Klick (auch wenn er gleich an einer Prüfung scheitert)
+    ids = st.session_state.pop("gb_force_ids", None)
+    specs = form_specs()
+    if ids and specs:
+        url, key = (st.session_state.get("gb_pre_job") or (specs[0]["url"], specs[0]["label"]))[:2]
+        specs = [{**specs[0], "url": url, "label": key, "only_ids": ids}]
+        st.session_state["gb_pre_checked"] = set()  # Auswahl abhaken; die Vorschau bleibt stehen
+        st.session_state["gb_pre_gen"] = st.session_state.get("gb_pre_gen", 0) + 1
+    if specs:
+        queue_specs(specs)
         st.rerun()
-    with progress_area:
-        status.empty()
-        for kind, msg in report:
-            getattr(st, kind)(msg)
 
 
-_shown_live = False
-if stop:
+def save_abos() -> None:
+    specs = form_specs()
+    if specs:
+        n = sum(extra.abo_add(x) for x in specs)
+        _toast(f"{n} Abo{'s' if n != 1 else ''} gespeichert." if n else "Dieses Abo gibt es schon.", "🔔")
+        st.rerun()
+
+
+def run_plan(plan: dict) -> None:
+    """Papierkorb, Kopieren oder Verschieben ausführen (nach der Rückfrage)."""
+    st.session_state.plan = None
+    paths, ok, errs = plan["paths"], 0, []
     with progress_area:
-        st.warning("Gestoppt. Bereits geladene Dateien bleiben erhalten, beim nächsten Start geht es dort weiter.")
-elif cd_btn:
-    _shown_live = run_album_downloads()
-elif start:
-    _shown_live = run_tiktok()
-elif shots_go:
-    run_screenshots()
-if not _shown_live:
-    show_idle()
+        bar = st.progress(0.0)
+    try:
+        for i, p in enumerate(paths):
+            core.set_progress(bar, i / len(paths), f"{i + 1} von {len(paths)}: {esc(Path(p).name)}")
+            try:
+                extra.trash(p) if plan["how"] == "trash" else extra.transfer(p, plan["dest"], plan["how"] == "move")
+                ok += 1
+            except RuntimeError as e:
+                errs.append(esc(f"{Path(p).name}: {e}"))
+    finally:  # auch nach Stop: Listen und Bericht stimmen
+        drop_missing()
+        done = {"trash": "im Papierkorb", "copy": f"kopiert nach {esc(rel(plan['dest']))}",
+                "move": f"verschoben nach {esc(rel(plan['dest']))}"}[plan["how"]]
+        rep = [("success" if ok else "warning", f"{ok} von {len(paths)} Dateien {done}.")]
+        if errs:
+            rep.append(("warning", "Nicht verarbeitet:\n\n" + "\n".join(f"- {x}" for x in errs[:10])
+                        + (f"\n- … und {len(errs) - 10} weitere" if len(errs) > 10 else "")))
+        st.session_state.report = rep
+    st.rerun()
+
+
+def run_chan_fetch() -> None:
+    with progress_area:
+        status = st.empty()
+        status.info("Rufe die Folge-ich-Liste ab …")
+        try:
+            chan_add(chan.fetch_following(ck, lambda n: status.info(f"{n} Kanäle gefunden …")), "TikTok-Abruf")
+        except Exception as e:  # noqa: BLE001  (auch gesperrte Cookie-Datenbank)
+            status.error(str(e))
+            return
+    st.rerun()
+
+
+with jobs_area:
+    st.fragment(job_panel, run_every=1.5 if jobs.active() else None)()
+
+if _plan and _plan["go"]:
+    run_plan(_plan)
+elif go:
+    start_downloads()
+elif abo_add:
+    save_abos()
+elif chan_fetch:
+    run_chan_fetch()
+show_idle()

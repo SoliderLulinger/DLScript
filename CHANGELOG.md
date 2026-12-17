@@ -1,5 +1,60 @@
 # Änderungsprotokoll
 
+## 2.2-beta (2026-12-17)
+- **Datenverlust behoben:** War `markierungen.json`, `tags.json` oder `settings.json` beschädigt oder gerade gesperrt
+  (OneDrive, Virenscanner), überschrieb das nächste Speichern alles Bisherige. Jetzt wird Beschädigtes als
+  `….kaputt-<Zeit>` aufgehoben, Gesperrtes nie überschrieben.
+- **Neue Gliederung:** eigener Reiter „🔔 Neues“ mit TikTok-Kanälen und Abos. Reiter Download kürzer: Quelle, Ziel, Start;
+  Seltenes unter „⚙ Einstellungen“. Laufende Aufträge stehen oben und lassen sich dort stoppen, der feste Stop-Knopf
+  entfällt. Viele wartende Aufträge werden zusammengefasst.
+- **Screenshots und Duplikatsuche laufen im Hintergrund**, auch neben einem Download. Klicken bricht sie nicht mehr ab.
+- **Schneller bei großen Sammlungen:** Ordner werden nur neu gelesen, wenn sich etwas geändert hat (Test mit 300 Ordnern
+  und 30.000 Medien: 0,5 statt 1,8 Sekunden je Klick). Neu: Medien pro Seite einstellbar (⚙ Ansicht).
+- **📁 Anderen Ordner laden:** Medien auch außerhalb des Hauptordners in die Galerie laden.
+- Namen mit Sonderzeichen (`_ * [ ] $ ~`) werden richtig angezeigt, Ordner mit `$` am Anfang nicht mehr ausgeblendet.
+- Beim Beenden des Programms wird ein laufender gallery-dl-Download mitbeendet. Ein fehlerhafter Auftrag kann die
+  Warteschlange nicht mehr blockieren.
+- Aufgeräumt: ungenutzte Funktionen entfernt, Aussehen in eigener Datei `tt_style.py`.
+
+## 2.1-beta (2026-12-17)
+- **👥 Meine TikTok-Kanäle:** Liste der Kanäle, denen du folgst, mit Prüfung auf Neues. Geladen wird nur, was fehlt.
+  - Liste füllen: direkt von TikTok (mit Anmeldung, wird von TikTok manchmal gesperrt), aus dem TikTok-Datenexport
+    (.zip/.json/.txt), aus schon geladenen Accounts oder aus einer .txt mit einem Namen pro Zeile.
+  - Prüfen lädt nichts herunter. Die Tabelle zeigt je Kanal: neu seit dem letzten Download, ältere fehlende Videos,
+    Anzahl geladener Videos, Stand. Kanäle mit Neuem sind danach angehakt, ein Klick lädt genau diese Videos.
+  - Gelöschte oder verschobene Videos gelten weiter als geladen. Was zweimal nicht ladbar war (z. B. Foto-Beiträge),
+    wird nicht mehr als neu gemeldet.
+- Neue Datei: `tt_channels.py`.
+
+## 2.0-beta (2026-12-17)
+- **⚡ Schnell-Bewertung:** Ein Medium nach dem anderen, groß, per Tastatur: ← 👎, → 👍, ↑ ⭐, 1–5 Sterne, ↓/Leertaste
+  weiter, Rücktaste zurück. Nach jeder Bewertung kommt automatisch das nächste.
+- **🧹 Aufräumen nach Bewertung** (neuer Reiter): in den Papierkorb legen, kopieren oder verschieben. Papierkorb und
+  Verschieben nur nach Rückfrage; nie endgültig gelöscht, vorhandene Dateien werden nie überschrieben. Markierungen und
+  Tags wandern mit. Laufwerke ohne Papierkorb (Netzlaufwerk, USB-Stick) werden abgelehnt. Aussortierte Gelbooru-Dateien
+  werden nicht erneut geladen (außer du hakst sie im Preload an).
+- **👯 Duplikate finden:** gleiche und fast gleiche Bilder und Videos (andere Auflösung, Komprimierung) nebeneinander.
+- **Downloads im Hintergrund mit Warteschlange:** Klicken und Bewerten bricht keinen Download mehr ab. Mehrere Downloads
+  laufen nacheinander, jeder einzeln mit ✕ stoppbar.
+- **🔔 Abos:** Accounts, Alben und Suchen speichern und mit einem Klick überall nur Neues laden (bleibt nach Neustart).
+- **1–5 Sterne und eigene Tags** unter jedem Medium, mit Filter und Sortierung.
+- **🕘 Zuletzt benutzte Ordner** neben jeder Ordnerauswahl, **📂 Im Explorer zeigen** im Menü „⋯“ jedes Mediums.
+- **📊 Statistik je Account:** Anzahl, Speicherplatz, Bewertungen, 👍-Quote.
+- Behoben: Der Fortschrittsbalken wirkte immer voll.
+- Neue Dateien: `tt_jobs.py`, `tt_extra.py`. Neues Paket: Send2Trash (wird beim Start automatisch installiert).
+
+## 1.10-beta (2026-12-17)
+- **Neu: Ordner frei im Explorer wählen.** Knöpfe öffnen die normale Ordnerauswahl (macOS: Finder); der Ordner darf
+  überall liegen, auch auf einem anderen Laufwerk:
+  - **Download:** Hauptordner (alle Quellen) und Zielordner (Cyberdrop/Turbo/Bunkr, Gelbooru). Der Ordnerbaum bleibt.
+  - **Screenshots:** Ordner mit Videos (wird geladen, alle Videos werden angehakt) und Speicherort. Im Speicherort
+    entsteht je Videoordner ein Ordner `<Ordnername>_Screenshots`; gleichnamige Videoordner bekommen getrennte Ordner
+    (`_2_Screenshots`), damit sich Bilder nie überschreiben. Die Datei `.quelle.txt` darin merkt sich die Zuordnung.
+  - **Metadaten:** eigener Ordner, unabhängig von „Medien laden“.
+- Der Schalter „Unterordner“ steht jetzt auch bei Screenshots und Metadaten.
+- Der Ordnerbaum zeigt höchstens 1000 Ordner (falls ein ganzes Laufwerk gewählt wird); gesperrte Systemordner stören
+  nicht mehr.
+
 ## 1.9-beta (2026-12-17)
 - **Alle KI-Funktionen entfernt:** KI-Server und Modelle, H3-Prompt, Bild- und Videoanalyse, Chat, Persona und
   Persona-Videos samt allen Anweisungstexten. Es werden keine Medien mehr an ein Modell gesendet.

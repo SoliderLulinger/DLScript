@@ -21,8 +21,10 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
+from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 
@@ -47,7 +49,7 @@ def _read_version() -> str:
 
 
 VERSION = _read_version()  # steht in der Datei version.txt im Programmordner
-CORE_API = 23  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
+CORE_API = 27  # wird hochgezählt, wenn downloader.py neue Funktionen von tt_core.py braucht
 def _say(msg: str) -> None:
     """Konsolenausgabe, die auch bei exotischer Windows-Codepage nie abstürzt."""
     try:
@@ -70,8 +72,8 @@ HIDDEN_DIRS = {"screenshots_ai_checked", "ref2video_auswahl", "screenshots_ai"}
 
 
 def is_hidden_dir(name: str) -> bool:
-    """Ordner früherer Versionen, die nie als Material oder Zielordner angezeigt werden."""
-    return name in HIDDEN_DIRS
+    """Ordner früherer Versionen und Systemordner, die nie als Material oder Zielordner angezeigt werden."""
+    return name in HIDDEN_DIRS or name in ("$RECYCLE.BIN", "System Volume Information")
 
 
 def is_shots_dir(name: str) -> bool:
@@ -91,21 +93,68 @@ def _is_obsolete(key: str) -> bool:
     return key in _OBSOLETE_SETTINGS or key.startswith(_OBSOLETE_PREFIXES)
 
 
-def load_settings() -> dict:
+def read_json(path, strict: bool = False) -> dict:
+    """Liest eine JSON-Datei; fehlt sie oder ist sie unlesbar, kommt {}.
+    strict=True gehört vor jedes Speichern: Eine gesperrte Datei (OneDrive, Virenscanner) löst dann einen OSError
+    aus, eine beschädigte wird als '<Name>.kaputt-<Zeit>' aufgehoben. Sonst würde {} alles Vorhandene überschreiben."""
+    path = Path(path)
     try:
-        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return {}
-    if not isinstance(data, dict):
+    except OSError:
+        if strict:
+            raise
+        return {}
+    except ValueError:
+        if strict:
+            path.replace(path.with_name(f"{path.name}.kaputt-{datetime.now():%Y%m%d-%H%M%S}"))
+            _say(f"{path.name} war beschädigt und wurde als Kopie aufgehoben ({path.parent})")
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_json(path, data, indent: int = 2) -> None:
+    """Schreibt erst in eine Hilfsdatei und ersetzt dann das Original (nie halb geschriebene Dateien)."""
+    path = Path(path)
+    tmp = path.with_name(f"{path.name}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=indent), encoding="utf-8")
+    for i in range(5):
+        try:
+            tmp.replace(path)
+            return
+        except PermissionError:  # Windows: Datei gerade von einem anderen Programm geöffnet
+            if i == 4:
+                tmp.unlink(missing_ok=True)
+                raise
+            time.sleep(.1)
+
+
+def load_settings() -> dict:
+    global _SETTINGS_LOCKED
+    for _ in range(10):
+        try:
+            data = read_json(SETTINGS_FILE, strict=True)
+            break
+        except OSError:  # von einem anderen Programm gesperrt: kurz warten
+            time.sleep(.2)
+    else:
+        _SETTINGS_LOCKED = True  # nicht lesbar: auch nicht überschreiben (Abos, Kanäle, API-Key)
+        _say("settings.json ist nicht lesbar. Einstellungen werden in dieser Sitzung nicht gespeichert.")
         return {}
     return {k: v for k, v in data.items() if not _is_obsolete(k)}
 
 
+_SETTINGS_LOCKED = False
+_SETTINGS_LOCK = threading.RLock()  # Oberfläche und Hintergrund-Downloads speichern beide
+
+
 def save_settings(data: dict) -> None:
+    if _SETTINGS_LOCKED:
+        return
     try:
-        SETTINGS_FILE.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        with _SETTINGS_LOCK:
+            write_json(SETTINGS_FILE, data)
     except OSError:
         pass  # Speichern ist optional und darf die App nie stören
 
@@ -115,11 +164,7 @@ SAVED = load_settings()
 
 def _purge_settings() -> None:
     """Alte Einträge (u. a. API-Keys der entfernten KI-Funktionen) sofort aus settings.json löschen."""
-    try:
-        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return
-    if isinstance(data, dict) and any(_is_obsolete(k) for k in data):
+    if any(_is_obsolete(k) for k in read_json(SETTINGS_FILE)):
         save_settings(SAVED)
 
 
@@ -145,9 +190,10 @@ retire_obsolete()
 
 def persist(**values) -> None:
     """Speichert Einstellungen nur, wenn sie sich geändert haben."""
-    if any(SAVED.get(k) != v for k, v in values.items()):
-        SAVED.update(values)
-        save_settings(SAVED)
+    with _SETTINGS_LOCK:
+        if any(SAVED.get(k) != v for k, v in values.items()):
+            SAVED.update(values)
+            save_settings(SAVED)
 
 
 def resolve_path(p: str) -> Path:
@@ -162,6 +208,69 @@ def rel(path) -> str:
         return str(Path(path).resolve().relative_to(BASE_DIR))
     except ValueError:
         return str(path)
+
+
+# ---- Ordnerauswahl im Explorer ------------------------------------------------------------
+# Läuft als eigener Prozess: tkinter darf nicht in den Threads von Streamlit laufen.
+_PICK_TK = r"""
+import json, sys
+import tkinter as tk
+from tkinter import filedialog
+try:
+    import ctypes
+    ctypes.windll.shcore.SetProcessDpiAwareness(1)  # Windows: scharfe Schrift bei Skalierung
+except Exception:
+    pass
+root = tk.Tk()
+root.withdraw()
+root.attributes("-topmost", True)  # sonst liegt das Fenster hinter dem Browser
+root.update()
+print(json.dumps(filedialog.askdirectory(parent=root, title=sys.argv[1], initialdir=sys.argv[2]) or ""))
+"""
+_PICK_PS = (
+    "[Console]::OutputEncoding=[Text.Encoding]::UTF8;Add-Type -AssemblyName System.Windows.Forms;"
+    "$f=New-Object Windows.Forms.Form -Property @{TopMost=$true};"
+    "$d=New-Object Windows.Forms.FolderBrowserDialog;$d.Description=$env:TT_TITLE;$d.SelectedPath=$env:TT_START;"
+    "if($d.ShowDialog($f) -eq 'OK'){[Console]::Write($d.SelectedPath)}")
+_PICK_OSA = ('on run argv\nreturn POSIX path of (choose folder with prompt (item 1 of argv) '
+             'default location (POSIX file (item 2 of argv)))\nend run')
+
+
+def pick_folder(title: str, start="") -> str:
+    """Öffnet die Ordnerauswahl des Systems (Windows: Explorer, macOS: Finder) auf dem Rechner, auf dem das Tool
+    läuft. Rückgabe: gewählter Pfad, "" bei Abbruch. RuntimeError, wenn kein Fenster geöffnet werden kann."""
+    begin = Path(start) if start else BASE_DIR
+    while not begin.is_dir() and begin != begin.parent:  # nächster Ordner, den es gibt
+        begin = begin.parent
+    begin = str(begin.resolve())
+    tk_cmd = [sys.executable, "-c", _PICK_TK, title, begin]
+    if sys.platform == "win32":
+        cmds = [tk_cmd, ["powershell", "-NoProfile", "-STA", "-Command", _PICK_PS]]
+    elif sys.platform == "darwin":
+        cmds = [["osascript", "-e", _PICK_OSA, title, begin], tk_cmd]
+    else:
+        cmds = [tk_cmd]
+        if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+            cmds = [["zenity", "--file-selection", "--directory", f"--title={title}", f"--filename={begin}/"],
+                    ["kdialog", "--title", title, "--getexistingdirectory", begin], tk_cmd]
+    flags = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # kein Konsolenfenster
+    for cmd in cmds:
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+                               env={**os.environ, "TT_TITLE": title, "TT_START": begin}, **flags)
+        except subprocess.TimeoutExpired:
+            return ""  # Fenster 10 Minuten offen gelassen: wie Abbruch
+        except OSError:
+            continue  # Programm nicht vorhanden -> nächste Möglichkeit
+        out = r.stdout.strip()
+        if cmd is tk_cmd:
+            if r.returncode:
+                continue
+            out = json.loads(out.splitlines()[-1]) if out else ""
+        elif r.returncode and not (cmd[0] in ("zenity", "kdialog") and r.returncode == 1) and "-128" not in r.stderr:
+            continue  # echter Fehler (kein Abbruch durch den Nutzer)
+        return str(Path(out)) if out else ""
+    raise RuntimeError("Das Auswahlfenster konnte nicht geöffnet werden.")
 
 
 def set_progress(bar, frac: float, text: str = "") -> None:
@@ -191,19 +300,6 @@ def list_videos(folder: Path) -> list[Path]:
 
 
 PICS_DIRNAME = "pics"
-
-
-def list_pics(folder: Path) -> list[Path]:
-    """Vorhandene Bilder im Unterordner 'pics' (auch dessen Unterordner)."""
-    d = Path(folder) / PICS_DIRNAME
-    try:
-        return sorted(p for p in d.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
-    except OSError:
-        return []
-
-
-def pic_key(folder, path) -> str:
-    return Path(path).relative_to(Path(folder)).as_posix()
 
 
 def image_home(path) -> tuple[Path, str]:
@@ -247,27 +343,45 @@ def list_media(folder, recursive: bool = False) -> list[Path]:
     return sorted({p for p in found if not _is_extra(p)}, key=lambda p: (str(p.parent).lower(), p.name.lower()))
 
 
-def expand_folders(folders, recursive: bool) -> list[Path]:
-    """Die Ordner selbst, mit 'recursive' zusätzlich alle Unterordner."""
-    out: list[Path] = []
-    for f in folders:
-        f = Path(f)
-        out.append(f)
-        if recursive:
-            try:
-                out += [d for d in f.rglob("*") if d.is_dir() and not any(is_hidden_dir(x) for x in d.parts)]
-            except OSError:
-                pass
-    return list(dict.fromkeys(out))
+_DIRS: dict = {}  # Ordner -> (Änderungszeit, Unterordner, Anzahl Medien)
+
+
+def scan_dir(folder) -> tuple[list[Path], int]:
+    """Unterordner und Anzahl der Medien direkt in einem Ordner. Gemerkt, solange sich der Ordner nicht ändert:
+    Die Oberfläche braucht das bei jedem Klick für alle Ordner."""
+    folder = Path(folder)
+    try:
+        stamp = folder.stat().st_mtime_ns
+        hit = _DIRS.get(folder)
+        if hit and hit[0] == stamp:
+            return hit[1], hit[2]
+        subs, n = [], 0
+        with os.scandir(folder) as it:
+            for e in it:
+                try:
+                    if e.is_dir():
+                        subs.append(folder / e.name)
+                    elif os.path.splitext(e.name)[1].lower() in VIDEO_EXTS | IMAGE_EXTS:
+                        n += not _is_extra(Path(e.name))
+                except OSError:  # gesperrter Systemordner
+                    continue
+    except OSError:
+        return [], 0
+    subs.sort()
+    if is_hidden_dir(folder.name):
+        n = 0
+    if time.time_ns() - stamp > 3_000_000_000:  # gerade geändert: noch nicht merken (USB-Sticks zählen in 2-s-Schritten)
+        _DIRS[folder] = (stamp, subs, n)
+    return subs, n
 
 
 def media_kind(path) -> str:
     return "video" if Path(path).suffix.lower() in VIDEO_EXTS else "image"
 
 # ==========================================================================
-# 2b. Eigene Markierungen (👍 gut · 👎 schlecht · ⭐ Favorit) und Filter
+# 2b. Eigene Markierungen (👍 gut · 👎 schlecht · ⭐ Favorit · 1–5 Sterne · eigene Tags) und Filter
 # ==========================================================================
-MANUAL_KEYS = ("manual", "fav")  # "manual": "up" / "down", "fav": True
+MANUAL_KEYS = ("manual", "fav", "stars", "tags")  # "up"/"down", True, 1–5, [eigene Tags]
 
 
 def _marks_path(folder) -> Path:
@@ -280,34 +394,49 @@ def _clean_marks(data) -> dict:
         for k, v in data.items():
             if isinstance(v, dict):
                 m = {x: v[x] for x in MANUAL_KEYS if v.get(x)}
+                if not (isinstance(m.get("stars"), int) and 1 <= m["stars"] <= 5):
+                    m.pop("stars", None)
+                if not isinstance(m.get("tags"), list):  # alte Bewertungsdateien: fremdes Format
+                    m.pop("tags", None)
                 if m:
                     out[str(k)] = m
     return out
 
 
-def load_marks(folder) -> dict:
-    """Markierungen eines Ordners: {Dateiname bzw. 'pics/…': {"manual": "up"|"down", "fav": True}}.
+_MARKS_LOCK = threading.RLock()  # lesen, ändern, speichern immer am Stück
+
+
+def load_marks(folder, strict: bool = False) -> dict:
+    """Markierungen eines Ordners: {Dateiname bzw. 'pics/…': {"manual": …, "fav": …, "stars": …, "tags": …}}.
     Gibt es noch keine Datei, werden 👍/👎/⭐ aus der alten Bewertungsdatei früherer Versionen übernommen
-    (nur diese Markierungen, sonst nichts); die alte Datei wird nicht verändert."""
+    (nur diese Markierungen, sonst nichts); die alte Datei wird nicht verändert. strict: siehe read_json."""
     folder = Path(folder)
-    try:
-        p = _marks_path(folder)
-        if p.exists():
-            return _clean_marks(json.loads(p.read_text(encoding="utf-8")).get("marks"))
-        old = folder / "screenshots_ai_checked" / "ratings.json"
-        if old.exists():
-            raw = json.loads(old.read_text(encoding="utf-8"))
-            return _clean_marks({**(raw.get("videos") or {}), **(raw.get("images") or {})})
-    except (OSError, json.JSONDecodeError, AttributeError):
-        pass
-    return {}
-
-
-def _write_marks(folder, marks: dict) -> None:
     p = _marks_path(folder)
-    p.write_text(json.dumps({"marks": marks}, ensure_ascii=False, indent=2), encoding="utf-8")
+    if p.exists():
+        return _clean_marks(read_json(p, strict).get("marks"))
+    raw = read_json(folder / "screenshots_ai_checked" / "ratings.json")
+    out = {}
+    for part in ("videos", "images"):
+        if isinstance(raw.get(part), dict):
+            out.update(raw[part])
+    return _clean_marks(out)
 
 
+def load_gone(folder) -> set:
+    """Gelbooru-IDs, die du aus diesem Ordner aussortiert hast (werden nicht erneut geladen)."""
+    ids = read_json(_marks_path(folder)).get("aussortiert")
+    return {str(x) for x in ids} if isinstance(ids, list) else set()
+
+
+def _write_marks(folder, marks: dict, gone=()) -> None:
+    data: dict = {"marks": marks}
+    ids = load_gone(folder) | set(gone)
+    if ids:
+        data["aussortiert"] = sorted(ids)
+    write_json(_marks_path(folder), data)
+
+
+@lru_cache(maxsize=200_000)  # wird bei jedem Klick für jedes geladene Medium gebraucht
 def _mark_home(path) -> tuple[Path, str]:
     """Ordner und Schlüssel, unter denen die Markierung einer Datei gespeichert wird."""
     path = Path(path)
@@ -335,27 +464,29 @@ def set_manual(path, action: str) -> bool:
     Nochmal dasselbe wählen nimmt die Markierung zurück."""
     if action not in ("up", "down", "fav"):
         return False
-    home, key = _mark_home(path)
-    marks = load_marks(home)
-    lab = dict(marks.get(key) or {})
+    lab = find_label(path) or {}
     if action == "fav":
-        if lab.get("fav"):
-            lab.pop("fav")
-        else:
-            lab["fav"] = True
-    elif lab.get("manual") == action:
-        lab.pop("manual")
-    else:
-        lab["manual"] = action
-    if lab:
-        marks[key] = lab
-    else:
-        marks.pop(key, None)
+        return set_mark(path, fav=not lab.get("fav"))
+    return set_mark(path, manual=None if lab.get("manual") == action else action)
+
+
+def set_mark(path, **values) -> bool:
+    """Setzt Markierungen fest (kein Umschalten): manual="up"|"down", fav=True, stars=1–5, tags=[…].
+    None, False, 0 oder [] entfernt die jeweilige Markierung."""
+    home, key = _mark_home(path)
     try:
-        _write_marks(home, marks)
+        with _MARKS_LOCK:
+            marks = load_marks(home, strict=True)
+            marks[key] = {**(marks.get(key) or {}), **values}
+            _write_marks(home, _clean_marks(marks))
     except OSError:
         return False
     return True
+
+
+def is_rated(label: dict | None) -> bool:
+    """👍 👎 ⭐ oder Sterne vergeben? (Eigene Tags allein zählen nicht als Bewertung.)"""
+    return bool(label and (label.get("manual") or label.get("fav") or label.get("stars")))
 
 
 def collect_media(folders, recursive: bool = False, only_marked: bool = False) -> list[Path]:
@@ -370,7 +501,8 @@ def collect_media(folders, recursive: bool = False, only_marked: bool = False) -
     return sorted(out, key=lambda p: (str(p.parent).lower(), p.name.lower()))
 
 
-FILTER_SORTS = ["Name", "Neueste zuerst", "Favoriten zuerst", "Ohne Markierung zuerst"]
+FILTER_SORTS = ["Name", "Neueste zuerst", "Favoriten zuerst", "Meiste Sterne zuerst",
+                "Ohne Markierung zuerst"]
 FILTER_PROPS = {"⭐ Favorit": "fav", "👍 Gut": "up", "👎 Schlecht": "down", "Ohne 👎": "not_down"}
 
 
@@ -384,7 +516,8 @@ def _prop_ok(lab: dict | None, prop: str) -> bool:
     return bool(lab.get(key))
 
 
-def filter_media(paths, marked: str = "Alle", kind: str = "Alle", props=(), sort: str = "Name") -> list:
+def filter_media(paths, marked: str = "Alle", kind: str = "Alle", props=(), sort: str = "Name",
+                 min_stars: int = 0, tags=()) -> list:
     """Filtert und sortiert das geladene Material nur für die ANZEIGE. Alle Filter gelten zusammen."""
     cache: dict = {}
     rows = []
@@ -397,9 +530,13 @@ def filter_media(paths, marked: str = "Alle", kind: str = "Alle", props=(), sort
             continue
         if any(not _prop_ok(lab, x) for x in props if x in FILTER_PROPS):
             continue
+        if (lab or {}).get("stars", 0) < min_stars or not set(tags) <= set((lab or {}).get("tags", [])):
+            continue
         rows.append((p, lab))
     if sort == "Favoriten zuerst":
         rows.sort(key=lambda r: -manual_bonus(r[1]))
+    elif sort == "Meiste Sterne zuerst":
+        rows.sort(key=lambda r: -(r[1] or {}).get("stars", 0))
     elif sort == "Neueste zuerst":
         def mt(x):
             try:
@@ -684,8 +821,7 @@ _GB_TYPE_WORD = {"general": "general", "artist": "artist", "copyright": "copyrig
                  "metadata": "metadata", "meta": "metadata", "deprecated": "deprecated"}
 _XMP_MARK = "DLScript"  # nur eigene XMP-Blöcke werden später ersetzt, fremde nie
 GB_WORKERS = 4          # parallele Datei-Downloads bei Gelbooru
-import threading as _threading
-_TAGS_LOCK = _threading.Lock()  # tags.json wird aus mehreren Download-Threads geschrieben
+_TAGS_LOCK = threading.Lock()  # tags.json wird aus mehreren Download-Threads geschrieben
 
 
 def _xmp_packet(tags: list, cats: dict | None = None, url: str = "") -> bytes:
@@ -759,7 +895,6 @@ def _embed_tags_file(path: Path, tags: list, cats: dict | None = None, url: str 
     """Schreibt Tags (+ Kategorien als hierarchische Stichwörter) verlustfrei in die Datei.
     JPEG/PNG: XMP-Block (Bilddaten bleiben Byte für Byte gleich). MP4/WebM/MKV/MOV: per ffmpeg
     ohne Neu-Kodierung, falls installiert. Ein fremder XMP-Block wird nie überschrieben."""
-    import shutil
     import struct
     import zlib
     ext = path.suffix.lower()
@@ -825,12 +960,8 @@ def _embed_tags_file(path: Path, tags: list, cats: dict | None = None, url: str 
     return False
 
 
-def _tags_json_load(folder: Path) -> dict:
-    side = Path(folder) / "tags.json"
-    try:
-        return json.loads(side.read_text(encoding="utf-8")) if side.is_file() else {}
-    except (OSError, ValueError):
-        return {}
+def _tags_json_load(folder: Path, strict: bool = False) -> dict:
+    return read_json(Path(folder) / "tags.json", strict)
 
 
 def _norm_entry(v) -> dict:
@@ -851,17 +982,14 @@ def save_tags(path, tags, cats: dict | None = None, info: dict | None = None) ->
     info = {k: v for k, v in (info or {}).items() if v not in (None, "")}
     embedded = _embed_tags_file(path, tags, cats or None, info.get("url", ""))
     with _TAGS_LOCK:
-        data = _tags_json_load(path.parent)
+        data = _tags_json_load(path.parent, strict=True)
         entry = _norm_entry(data.get(path.name))
         entry.update(info)
         entry["tags"] = tags
         if cats:
             entry["kategorien"] = cats
         data[path.name] = entry
-        side = path.parent / "tags.json"
-        tmp = side.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(side)
+        write_json(path.parent / "tags.json", data, indent=1)
     return embedded
 
 
@@ -870,9 +998,10 @@ def _gb_unescape(s: str) -> str:
     return _html.unescape(_html.unescape(s or ""))
 
 
-def _existing_ids(folder: Path) -> set:
-    """Gelbooru-IDs, die im Ordner schon liegen (auch Dateien von älteren Versionen/gallery-dl)."""
-    ids = set()
+def _existing_ids(folder: Path, with_gone: bool = True) -> set:
+    """Gelbooru-IDs, die im Ordner schon liegen (auch Dateien von älteren Versionen/gallery-dl), mit with_gone
+    auch die aussortierten."""
+    ids = load_gone(folder) if with_gone else set()
     for p in folder.iterdir() if folder.is_dir() else []:
         if p.suffix.lower() in VIDEO_EXTS | IMAGE_EXTS:
             m = re.search(r"_(\d+)(?:_[0-9a-f]{32})?$", p.stem)
@@ -1020,7 +1149,7 @@ GB_API_PAGE = 100   # Beiträge pro API-Abfrage
 GB_API_MAX_PID = 200  # Gelbooru blättert per pid nur 200 Seiten weit
 GB_PAUSE_EVERY = 200  # nach je 200 neu geladenen Dateien …
 GB_PAUSE_SECS = 30    # … automatisch 30 Sekunden Pause (schont den Server, beugt Sperren vor)
-_gb_seen_lock = _threading.Lock()
+_gb_seen_lock = threading.Lock()
 
 
 def _gb_seen_load() -> list[str]:
@@ -1044,10 +1173,6 @@ def _gb_seen_save(ids: list[str]) -> None:
     if "gb_seen_ids" in SAVED:  # nach dem Umzug aus settings.json entfernen
         SAVED.pop("gb_seen_ids", None)
         save_settings(SAVED)
-
-
-def gelbooru_seen_count() -> int:
-    return len(_gb_seen_load())
 
 
 def _gb_query_key(gb: "_GB") -> str:
@@ -1214,7 +1339,7 @@ def download_gelbooru(url, key, folder, want_videos, want_images, sleep, limit, 
     ok_ext = (VIDEO_EXTS if want_videos else set()) | (IMAGE_EXTS if want_images else set())
     tags_q = gb.q.get("tags", "")
     excl = {t[1:].lower() for t in tags_q.split() if t.startswith("-") and len(t) > 1 and ":" not in t}
-    have = _existing_ids(folder)
+    have = _existing_ids(folder, with_gone=not only_ids)  # im Preload angehakt: auch Aussortiertes wieder laden
     lim = int(limit) if limit and int(limit) > 0 else 0
     label_txt = f"gelbooru/{key}"
     how = "API" if gb.api else "ohne Konto"
@@ -1403,7 +1528,6 @@ def download_gelbooru(url, key, folder, want_videos, want_images, sleep, limit, 
 
 # ---- Metadaten auslesen -----------------------------------------------------------------
 def _ffprobe(path: Path) -> dict:
-    import shutil
     if not shutil.which("ffprobe"):
         return {}
     try:
@@ -1588,6 +1712,8 @@ def download_gallerydl(url, source, key, out_root, want_videos, want_images, sle
     status.info(f"{label_txt}: Download startet …")
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             encoding="utf-8", errors="replace", cwd=str(BASE_DIR))
+    if hasattr(status, "attach_proc"):  # Hintergrund-Download: Stop beendet gallery-dl sofort
+        status.attach_proc(proc)
     try:
         for line in proc.stdout:
             line = line.strip()
@@ -1632,19 +1758,24 @@ def download_gallerydl(url, source, key, out_root, want_videos, want_images, sle
 
 
 def download_account(username, out_root, cookie_cfg, limit, sleep, bar, status, note,
-                     gallery) -> tuple:
+                     gallery, only_urls=None) -> tuple:
+    """Lädt die Videos eines Accounts, mit only_urls nur genau diese (aus 'Meine Kanäle')."""
     folder = resolve_path(out_root) / username
     folder.mkdir(parents=True, exist_ok=True)
     opts = build_opts(cookie_cfg, sleep, note)
 
-    status.info(f"@{username}: Profil wird geladen …")
-    try:
-        save_profile(folder, username, fetch_profile(username, opts))
-    except Exception as e:  # noqa: BLE001
-        note.warning(f"Profilinfos/Ordner-Icon nicht gespeichert: {e}")
+    if not only_urls or not (folder / f"{username}_beschreibung.txt").is_file():
+        status.info(f"@{username}: Profil wird geladen …")
+        try:
+            save_profile(folder, username, fetch_profile(username, opts))
+        except Exception as e:  # noqa: BLE001
+            note.warning(f"Profilinfos/Ordner-Icon nicht gespeichert: {e}")
 
-    status.info(f"@{username}: Videoliste wird geladen …")
-    urls = list_video_urls(username, opts, limit)
+    if only_urls:
+        urls = list(only_urls)
+    else:
+        status.info(f"@{username}: Videoliste wird geladen …")
+        urls = list_video_urls(username, opts, limit)
     total = len(urls)
     if total == 0:
         raise RuntimeError("Keine Videos gefunden (Account privat, leer oder geblockt).")
@@ -1716,62 +1847,68 @@ def shot_times(duration: float, n: int) -> list[float]:
     return [round((i + 0.5) * step, 3) for i in range(n)]
 
 
-def shots_folder(video) -> Path:
-    """Screenshot-Ordner eines Videos: <Ordner des Videos>/<Ordnername>_Screenshots."""
+_SHOTS_SRC = ".quelle.txt"  # nur bei freiem Speicherort: merkt sich, zu welchem Videoordner die Bilder gehören
+
+
+def shots_folder(video, out_root=None) -> Path:
+    """Screenshot-Ordner eines Videos: <Ordner des Videos>/<Ordnername>_Screenshots, mit out_root (frei gewählter
+    Speicherort) <out_root>/<Ordnername>_Screenshots. Gehört der dort schon zu einem anderen, gleichnamigen
+    Videoordner, wird <Ordnername>_2_Screenshots usw. genommen, damit sich Bilder nie überschreiben."""
     folder = Path(video).resolve().parent
-    return folder / f"{folder.name}{SHOTS_SUFFIX}"
+    if not out_root or Path(out_root).resolve() == folder:
+        return folder / f"{folder.name}{SHOTS_SUFFIX}"
+    i = 1
+    while True:
+        d = Path(out_root) / f"{folder.name}{'' if i == 1 else f'_{i}'}{SHOTS_SUFFIX}"
+        if not d.exists():
+            return d
+        try:
+            if (d / _SHOTS_SRC).read_text(encoding="utf-8").strip() == str(folder):
+                return d
+        except (OSError, ValueError):
+            pass
+        i += 1
 
 
 def _shot_re(video):
     return re.compile(rf"^{re.escape(Path(video).stem)}_(\d{{2,3}})\.jpg$", re.IGNORECASE)
 
 
-def list_shots(video) -> list[Path]:
+def list_shots(video, folder=None) -> list[Path]:
     """Vorhandene Screenshots dieses Videos (<Videoname>_01.jpg, _02.jpg …), sortiert."""
     rx = _shot_re(video)
     try:
-        return sorted(p for p in shots_folder(video).iterdir() if p.is_file() and rx.match(p.name))
+        return sorted(p for p in Path(folder or shots_folder(video)).iterdir() if p.is_file() and rx.match(p.name))
     except OSError:
         return []
 
 
-def videos_with_shots(videos) -> list[str]:
-    """Die Videos (Reihenfolge bleibt), zu denen es Screenshots gibt. Liest jeden Screenshot-Ordner nur einmal
-    (list_shots je Video wäre bei großen Ordnern bei jedem Neuaufbau der Seite sehr langsam)."""
-    rx = re.compile(r"^(.*)_(\d{2,3})\.jpg$", re.IGNORECASE)
-    stems_by_dir: dict = {}
-    out = []
-    for v in videos:
-        d = shots_folder(v)
-        if d not in stems_by_dir:
-            try:
-                stems_by_dir[d] = {m.group(1).lower() for n in os.listdir(d) if (m := rx.match(n))}
-            except OSError:
-                stems_by_dir[d] = set()
-        if Path(v).stem.lower() in stems_by_dir[d]:
-            out.append(str(v))
-    return out
-
-
-def extract_screenshots(video, n: int, overwrite: bool = False) -> list[Path]:
+def extract_screenshots(video, n: int, overwrite: bool = False, out_root=None,
+                        check=lambda: None) -> list[Path]:
     """Extrahiert n gleichmäßig verteilte Screenshots (Originalgröße, JPG) nach
     <Ordner des Videos>/<Ordnername>_Screenshots/<Videoname>_01.jpg … (alle Videos eines Ordners liegen flach
-    im selben Screenshot-Ordner). Sind schon genau n Screenshots vorhanden, werden sie übersprungen (außer
+    im selben Screenshot-Ordner), mit out_root in den frei gewählten Speicherort (siehe shots_folder). check() wird vor jedem
+    Bild aufgerufen (Stop). Sind schon genau n Screenshots vorhanden, werden sie übersprungen (außer
     overwrite). Rückgabe: die Dateien. Fehler (kein ffmpeg, unlesbares Video) kommen als RuntimeError."""
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError("ffmpeg nicht gefunden (Paket imageio-ffmpeg installieren oder ffmpeg einrichten).")
     n = max(1, int(n))
-    out_dir = shots_folder(video)
+    out_dir = shots_folder(video, out_root)
     stem = Path(video).stem
     wanted = [out_dir / f"{stem}_{i:02d}.jpg" for i in range(1, n + 1)]
-    existing = list_shots(video)
+    existing = list_shots(video, out_dir)
     if not overwrite and existing == sorted(wanted) and all(f.stat().st_size > 0 for f in wanted):
         return wanted
     duration = video_duration(video, ffmpeg)
     if duration <= 0:
         raise RuntimeError("Videolänge nicht lesbar (Datei beschädigt?).")
-    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        if out_dir != shots_folder(video):
+            (out_dir / _SHOTS_SRC).write_text(str(Path(video).resolve().parent), encoding="utf-8")
+    except OSError as e:
+        raise RuntimeError(f"Speicherort nicht beschreibbar: {out_dir}") from e
     for old_file in existing:  # Reste einer früheren Anzahl entfernen (nur die Screenshots dieses Videos)
         try:
             old_file.unlink()
@@ -1779,6 +1916,7 @@ def extract_screenshots(video, n: int, overwrite: bool = False) -> list[Path]:
             pass
     made: list[Path] = []
     for dest, t in zip(wanted, shot_times(duration, n)):
+        check()
         cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{t:.3f}", "-i", str(video),
                "-frames:v", "1", "-q:v", "2", str(dest)]
         try:

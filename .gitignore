@@ -10,3 +10,5 @@ update/*.zip
 h3_prompts/
 chats/
 gb_seen.json
+*.tmp
+*.kaputt-*

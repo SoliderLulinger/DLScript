@@ -1,21 +1,22 @@
-# TikTok Downloader (Version 1.9-beta)
+# TikTok Downloader (Version 2.2-beta)
 
 Lädt Videos von TikTok-Accounts (yt-dlp) sowie Alben und Suchen von Cyberdrop, Turbo, Bunkr
 und Gelbooru (gallery-dl) herunter, zeigt sie in einer Galerie und lässt dich sie selbst mit
-👍 (gut), 👎 (schlecht) und ⭐ (Favorit) markieren, filtern und sortieren.
+👍 (gut), 👎 (schlecht), ⭐ (Favorit), 1–5 Sternen und eigenen Tags bewerten, filtern und aufräumen.
 
 Das Tool enthält keine KI-Funktionen und sendet keine Medien an andere Dienste.
 
 ## Aufbau der Oberfläche
 
 ```
-Links (Reiter)                                  Rechts
-⬇ Download  Quelle, Felder, Zielordner,         🖼 Galerie  geladene Medien, Seiten zu je 50,
-            TikTok-Cookies, Gelbooru-Preload,               👍 👎 ⭐, Filter & Sortierung
-            Download-Verlauf
-🗂 Medien   Medien laden, Screenshots, Metadaten
+Links                                           Rechts
+(laufende Aufträge, mit ✕ stoppbar)             🖼 Galerie  Bewerten, Filter & Sortierung
+⬇ Download   Quelle, Ziel, Start                ⚡ Schnell-Bewertung per Tastatur
+🔔 Neues      TikTok-Kanäle und Abos             👥 Kanal-Liste
+🗂 Medien     Laden, Screenshots, Metadaten      👯 Duplikat-Vergleich
+🧹 Aufräumen  nach Bewertung, Duplikate, Statistik
 ```
-"⚙ Ansicht" oben rechts: Breite der linken Spalte und Höhe der Galerie (wird gespeichert).
+"⚙ Ansicht" oben rechts: Breite der linken Spalte und Höhe der Galerie, Medien pro Seite (wird gespeichert).
 
 ## Schnellstart
 
@@ -35,11 +36,14 @@ Voraussetzung: **Python 3.9 oder neuer** (unter Windows den Haken "Add python.ex
 tiktok-tool/
 ├── downloader.py          Oberfläche (Streamlit)
 ├── tt_core.py             Logik (Downloads, Cookies, Markierungen) – muss im selben Ordner liegen
+├── tt_jobs.py             Warteschlange für Downloads  ·  tt_extra.py  Aufräumen, Duplikate, Statistik, Abos
+├── tt_style.py            Aussehen (Farben, CSS)
+├── tt_channels.py         Meine TikTok-Kanäle (Liste, Prüfung auf Neues)
 ├── version.txt            Versionsnummer (wird in Konsole und Oberfläche angezeigt)
 ├── requirements.txt       Benötigte Pakete
 ├── start_downloader.bat   Starter (Windows)   ·   start_downloader.sh (macOS/Linux)
 ├── update.py / update.bat Einspielen von Updates (siehe unten)
-├── settings.json          Wird automatisch angelegt (Zielordner, Spaltenbreite, Cookies …)
+├── settings.json          Wird automatisch angelegt (Zielordner, Abos, eigene Tags, Cookies …)
 ├── .streamlit/config.toml Dunkles Design
 ├── venv/                  Wird automatisch angelegt (NICHT kopieren)
 └── downloads/             Wird automatisch angelegt
@@ -47,7 +51,7 @@ tiktok-tool/
         ├── <username>_<datum>_<id>.mp4
         ├── <username>_beschreibung.txt, <username>_profilbild.jpg
         ├── <username>_Screenshots/    Screenshots (<Videoname>_01.jpg …)
-        └── markierungen.json      deine 👍 👎 ⭐ (nur wenn du etwas markiert hast)
+        └── markierungen.json      deine Bewertungen und Tags (nur wenn du etwas markiert hast)
     └── gelbooru/<suche>/
         ├── <suche>_<id>.jpg|png|mp4 …   Originaldateien, Tags als Stichwörter eingebettet (JPEG/PNG; Videos mit ffmpeg)
         └── tags.json              alle Tags je Datei mit Kategorie, Rating, Quelle, Link
@@ -60,25 +64,44 @@ der App ändern. Das Tool legt keine Protokoll- oder Log-Dateien an.
 
 **⬇ Download**
 - Quelle wählen (TikTok, Cyberdrop/Turbo/Bunkr, Gelbooru), Accounts bzw. Album-Links/Suchbegriffe eintragen, bei den
-  Album-Quellen den Zielordner anhaken, "Download starten". Schon geladene Dateien werden übersprungen. Album-Quellen
+  Album-Quellen den Zielordner anhaken oder frei im Explorer wählen, "Download starten". Schon geladene Dateien werden übersprungen. Album-Quellen
   nur für Material, das du nutzen darfst.
+- **Hauptordner:** eintippen oder mit "📁 Im Explorer wählen" aussuchen (TikTok legt darin je Account einen Ordner an).
 - **TikTok-Anmeldung:** erscheint nur bei TikTok – Cookies aus dem Browser lesen oder eine `cookies.txt` verwenden.
 - **Gelbooru:** Dateien laden zu viert parallel; nach je **200 geladenen Dateien pausiert der Download automatisch
-  30 Sekunden** (Countdown in der Statuszeile, ⏹ Stop greift auch dort). Mit "🔍 Preload" vorab Vorschaubilder
+  30 Sekunden** (Countdown in der Statuszeile, Stoppen geht auch dann). Mit "🔍 Preload" vorab Vorschaubilder
   ungesehener Posts laden, rechts anhaken und nur diese laden.
+- **Warteschlange:** Downloads laufen nacheinander im Hintergrund, Screenshots und Duplikatsuche parallel dazu. Stand und
+  ✕ oben links. Die Liste gilt bis zum Beenden des Programms.
 - **Download-Verlauf:** Liste der Downloads seit dem Start (nur im Arbeitsspeicher). "Nur Neues nachladen" wiederholt
   einen Download.
 
+**🔔 Neues**
+- **👥 Meine TikTok-Kanäle:** Liste füllen ("➕ Kanäle hinzufügen"), "🔍 Alle prüfen", dann rechts in der Tabelle
+  "⬇ … Videos laden". Geladen wird nur, was seit dem letzten Download neu ist, auf Wunsch auch ältere fehlende Videos.
+  Geprüft werden die neuesten 30 Videos je Kanal (einstellbar).
+- **🔔 Abos:** im Reiter Download ausfüllen, "🔔 Als Abo merken". "🔄 Alle auf Neues prüfen" lädt überall nur Neues.
+
 **🗂 Medien**
 - **Medien laden:** Ordner anhaken und laden (Screenshot-Ordner erscheinen mit 📸). Rechts erscheinen Videos und Bilder
-  **auf Seiten zu je 50** (Blättern oben per Auswahl, unten am Ende der Galerie per Zurück/Weiter) mit den Knöpfen
+  **auf Seiten zu je 50** (einstellbar) (Blättern oben per Auswahl, unten am Ende der Galerie per Zurück/Weiter) mit den Knöpfen
   👍 👎 ⭐ (nochmal klicken nimmt die Markierung zurück). "Nur Markiertes laden" zeigt nur, was du markiert hast. Unter
   "🔎 Filter & Sortierung" filterst du nach Markierung, Typ und Eigenschaft und sortierst, z. B. Favoriten zuerst.
 - **Screenshots aus Videos:** Anzahl n festlegen, in der Galerie unter den Videos "📸 Screenshots" anhaken (oder
   "☑ Mehrere Videos auf einmal anhaken") und "Screenshots extrahieren". Pro Video entstehen n Bilder in gleichem zeitlichem
-  Abstand (20-s-Video, n=10: alle 2 s) in `<Ordnername>_Screenshots/` im Ordner des Videos.
-- **Metadaten:** Die angehakten Ordner (sonst das geladene Material) auslesen: Auflösung, Dauer, Größe, alle Tags nach
+  Abstand (20-s-Video, n=10: alle 2 s) in `<Ordnername>_Screenshots/` im Ordner des Videos. Alternativ den Ordner mit
+  den Videos und den Speicherort frei im Explorer wählen.
+- **Metadaten:** Einen Ordner im Explorer wählen; ohne Auswahl gelten die angehakten Ordner, sonst das geladene Material: Auflösung, Dauer, Größe, alle Tags nach
   Kategorie, Rating, Quelle, Link. Filter nach Tags, Treffer in der Galerie zeigen, CSV/JSON herunterladen.
+
+**⚡ Schnell-Bewertung** (über der Galerie): ← 👎 · → 👍 · ↑ ⭐ · 1–5 Sterne · ↓ oder Leertaste weiter · Rücktaste zurück.
+
+**🧹 Aufräumen** (arbeitet mit dem geladenen Material)
+- **Nach Bewertung:** z. B. alle 👎 in den Papierkorb oder alle ⭐ in einen Ordner kopieren. Papierkorb und Verschieben
+  erst nach Rückfrage.
+- **Duplikate:** suchen, rechts vergleichen, anhaken, in den Papierkorb. 🏆 ist das beste Exemplar (Bewertung, dann
+  Auflösung, dann Größe).
+- **Statistik je Account** für den Hauptordner.
 
 Videos laden und spielen nur, solange sie im sichtbaren Bereich sind.
 
