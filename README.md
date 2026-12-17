@@ -1,26 +1,21 @@
-# TikTok Downloader (Version 1.8.1-beta)
+# TikTok Downloader (Version 1.9-beta)
 
 Lädt Videos von TikTok-Accounts (yt-dlp) sowie Alben und Suchen von Cyberdrop, Turbo, Bunkr
 und Gelbooru (gallery-dl) herunter, zeigt sie in einer Galerie und lässt dich sie selbst mit
 👍 (gut), 👎 (schlecht) und ⭐ (Favorit) markieren, filtern und sortieren.
 
-**KI:** Unter "🤖 KI" lässt sich ein KI-Server (Ollama, LM Studio, OpenRouter oder anderer API-Key) einbinden und
-testen. Der H3-Prompt schickt die von dir gewählten Bilder und Videos an dieses Modell, lässt sie zuerst analysieren und
-schreibt daraus samt Idee einen MiniMax-H3-Prompt (I2V oder Ref2Video). Im Reiter "💬 Chat" (rechts neben der Galerie)
-unterhältst du dich mit dem Modell über die Person auf den mit "💬 Für Chat" gewählten Bildern. Sonst wird nichts
-gesendet.
+Das Tool enthält keine KI-Funktionen und sendet keine Medien an andere Dienste.
 
 ## Aufbau der Oberfläche
 
 ```
-Links (Reiter)                                  Rechts (Reiter)
+Links (Reiter)                                  Rechts
 ⬇ Download  Quelle, Felder, Zielordner,         🖼 Galerie  geladene Medien, Seiten zu je 50,
             TikTok-Cookies, Gelbooru-Preload,               👍 👎 ⭐, Filter & Sortierung
-            Download-Verlauf                    💬 Chat     Gespräch über die Person
+            Download-Verlauf
 🗂 Medien   Medien laden, Screenshots, Metadaten
-🤖 KI       KI-Server & Modell, H3-Prompt
 ```
-"⚙ Ansicht" oben rechts: Breite der linken Spalte und Höhe von Galerie/Chat (wird gespeichert).
+"⚙ Ansicht" oben rechts: Breite der linken Spalte und Höhe der Galerie (wird gespeichert).
 
 ## Schnellstart
 
@@ -44,8 +39,6 @@ tiktok-tool/
 ├── requirements.txt       Benötigte Pakete
 ├── start_downloader.bat   Starter (Windows)   ·   start_downloader.sh (macOS/Linux)
 ├── update.py / update.bat Einspielen von Updates (siehe unten)
-├── h3_prompts/            Erstellte H3-Prompts, wird nie überschrieben
-├── chats/                 Gespräche (chat_<datum>.txt) und Bildanalysen (analysen.json) aus dem Chat
 ├── settings.json          Wird automatisch angelegt (Zielordner, Spaltenbreite, Cookies …)
 ├── .streamlit/config.toml Dunkles Design
 ├── venv/                  Wird automatisch angelegt (NICHT kopieren)
@@ -87,45 +80,12 @@ der App ändern. Das Tool legt keine Protokoll- oder Log-Dateien an.
 - **Metadaten:** Die angehakten Ordner (sonst das geladene Material) auslesen: Auflösung, Dauer, Größe, alle Tags nach
   Kategorie, Rating, Quelle, Link. Filter nach Tags, Treffer in der Galerie zeigen, CSV/JSON herunterladen.
 
-**🤖 KI**
-- **KI-Server & Modell:** Anbindung wählen, Adresse eintragen, "Verbindung testen", Modell und Kontextlänge festlegen
-  (gilt für H3-Prompt und Chat).
-- **H3-Prompt:** Modus (I2V oder Ref2Video), Idee, Referenzen ("🎬 Für Prompt" in der Galerie oder Screenshots direkt
-  dort), Reihenfolge und Rolle festlegen, "Prompt erstellen". Erst wird jedes Bild/Video analysiert (bearbeitbar), dann
-  der Prompt geschrieben und in `h3_prompts/` gespeichert, dazu die Reihenfolge für DaSiWa. Das Modell muss Bilder
-  verstehen (z. B. Qwen2.5-VL, Gemma 3).
-
-**💬 Chat (rechts)**
-- In der Galerie unter den Bildern "💬 Für Chat" klicken (höchstens 24). Jedes Bild wird einmal analysiert (eigener
-  Speicher `chats/analysen.json`, unter "Bilder im Chat & Analysen" bearbeitbar).
-- **Mit wem schreibst du?**
-  - **🤖 Assistent:** spricht *über* die Person auf den Bildern, beantwortet Fragen, gibt auf Wunsch ("🤔 Deine
-    Meinung?") eine ehrliche Einschätzung.
-  - **🎭 Persona:** eine *erfundene* Person hinter den Bildern (z. B. für Marketing). Name, Alter (ab 18), Schreibstil
-    und Beschreibung (Beruf, Region, Hobbys, Charakter) eintragen – oder mit "🪄 Passend zu den Bildern vorschlagen"
-    entwerfen lassen. Die analysierten Bilder gelten als ihre eigenen Fotos; sie schreibt in der Ich-Form wie in einem
-    privaten Chat. Grenzen: immer erwachsen, keine sexuellen Inhalte, gibt sich nicht als echte Person aus, und auf
-    die ernst gemeinte Frage "Bist du eine KI?" antwortet sie ehrlich. Die Persona wird gespeichert.
-  - **Videos von der Persona:** Bittest du sie um ein Video von ihr ("schick mir mal das Video von dir im
-    Einkaufszentrum", auch indirekt: "und jetzt eins vom Strand?") oder klickst "🎬 Video wünschen", antwortet sie wie
-    beim Verschicken, und unter ihrer Nachricht erscheint eine Video-Karte: Szene, die passenden Fotos als
-    Referenzen in DaSiWa-Reihenfolge (`<Picture 1>` …) und ein fertiger **H3-Ref2Video-Prompt** zum Kopieren,
-    Herunterladen oder "➡ In H3-Prompt öffnen". Gespeichert in `h3_prompts/`. Einstellbar im Persona-Bereich: an/aus,
-    "Spricht in die Kamera", "Hintergrundmusik". Die Bildanalysen aus dem Chat werden wiederverwendet (keine
-    zusätzlichen Analysen); nur alltagstaugliche, nicht-sexuelle Szenen.
-  - Ein Wechsel des Modus beginnt ein neues Gespräch.
-- Der Chat geht auf deine jeweils letzte Nachricht ein und kennt den Verlauf: Die letzten 16 Nachrichten gehen
-  wörtlich mit, ältere werden automatisch zu einem kurzen **Gedächtnis** zusammengefasst (unter dem Gespräch
-  einsehbar).
-- Optional die Bilder selbst mitsenden. Gespräche werden in `chats/` gespeichert; "Neues Gespräch" leert Verlauf und
-  Gedächtnis.
-- "Analysen neu erstellen" gilt jeweils nur für die nächste Aktion und schaltet sich danach wieder aus (ebenso beim
-  H3-Prompt und "Vorhandene Screenshots neu erzeugen").
-
 Videos laden und spielen nur, solange sie im sichtbaren Bereich sind.
 
 ## Aus älteren Versionen
 
+- Die Ordner `h3_prompts/` und `chats/` werden nicht mehr verwendet. Das Tool löscht sie nicht; du kannst sie von Hand
+  löschen. KI-Einstellungen samt API-Keys werden beim Start aus `settings.json` entfernt.
 - Deine 👍 👎 ⭐ aus der alten Bewertungsdatei (`screenshots_ai_checked/ratings.json`) werden beim
   ersten Markieren in `markierungen.json` übernommen. Alle anderen Daten der KI-Bewertung werden nicht
   mehr verwendet.

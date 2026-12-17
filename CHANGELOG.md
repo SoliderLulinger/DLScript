@@ -1,5 +1,12 @@
 # Änderungsprotokoll
 
+## 1.9-beta (2026-12-17)
+- **Alle KI-Funktionen entfernt:** KI-Server und Modelle, H3-Prompt, Bild- und Videoanalyse, Chat, Persona und
+  Persona-Videos samt allen Anweisungstexten. Es werden keine Medien mehr an ein Modell gesendet.
+- KI-Einstellungen samt gespeicherter API-Keys werden beim Start aus `settings.json` gelöscht. Die Ordner `h3_prompts/`
+  und `chats/` werden nicht mehr verwendet, aber nicht gelöscht.
+- Bleibt: Downloads, Preload, Galerie mit Markierungen und Filtern, Screenshots, Metadaten, Update-System.
+
 ## 1.8.1-beta (2026-11-30)
 - **Altersprüfungen markiert:** Jede Stelle in `tt_core.py` und `downloader.py`, die das Alter prüft, erzwingt oder dem
   Modell vorgibt, trägt den Kommentar `age_verfy` (Suche: `age_verfy`). Mindestalter zentral als

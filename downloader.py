@@ -6,9 +6,7 @@ Die gesamte Logik steckt in tt_core.py (liegt im selben Ordner).
 Aufbau:
   Links (Reiter):  ⬇ Download   – Quelle, Zielordner, TikTok-Cookies, Gelbooru-Preload, Download-Verlauf
                    🗂 Medien     – Medien laden, Screenshots aus Videos, Metadaten
-                   🤖 KI         – KI-Server & Modell, H3-Prompt (I2V / Ref2Video)
-  Rechts (Reiter): 🖼 Galerie    – Videos und Bilder auf Seiten zu je 50, mit eigenen Markierungen (👍 👎 ⭐)
-                   💬 Chat       – Chat über die Person auf den gewählten Bildern
+  Rechts:          🖼 Galerie    – Videos und Bilder auf Seiten zu je 50, mit eigenen Markierungen (👍 👎 ⭐)
 
 Start:  python -m streamlit run downloader.py   (oder start_downloader.bat / .sh)
 """
@@ -85,7 +83,7 @@ st.set_page_config(page_title=f"TikTok Downloader v{core.VERSION}", layout="wide
 # Nach einem Update im laufenden Betrieb lädt Streamlit nur diese Datei neu, nicht tt_core.py.
 # Dann passen Versionen nicht zusammen -> klare Anweisung statt Fehlermeldung.
 _disk_version = core._read_version() if hasattr(core, "_read_version") else core.VERSION
-if getattr(core, "CORE_API", 0) < 22:
+if getattr(core, "CORE_API", 0) < 23:
     st.error("⚠️ Die Datei **tt_core.py** ist älter als **downloader.py** – das Update wurde nicht vollständig "
              f"eingespielt. Geladen wurde: `{getattr(core, '__file__', '?')}`. Bitte das Programm schließen und "
              "`tt_core.py` aus dem aktuellen Update bzw. Komplettpaket in genau diesen Ordner kopieren "
@@ -277,7 +275,7 @@ st.markdown(
     div[data-testid="stImage"] img { border-radius:14px; box-shadow:0 6px 20px rgba(0,0,0,.45); }
     div[data-testid="stVerticalBlockBorderWrapper"] { border-radius:var(--tt-radius); }
     h3 { letter-spacing:-.01em; }
-    /* Dicke, gut greifbare Scrollleisten (Galerie, Chat, Listen). Chrome/Edge ignorieren die ::-webkit-Regeln,
+    /* Dicke, gut greifbare Scrollleisten (Galerie, Listen). Chrome/Edge ignorieren die ::-webkit-Regeln,
        sobald scrollbar-width/-color gesetzt ist (macht Streamlit teils) -> dort zuruecksetzen. */
     * { scrollbar-width:auto !important; scrollbar-color:auto !important; }
     ::-webkit-scrollbar { width:18px; height:18px; }
@@ -332,18 +330,8 @@ def _tabs(labels: list, key: str):
         return st.tabs(labels)
 
 
-def _scroll_box(height: int, bottom: bool = False):
-    """Fester Scrollbereich; bottom=True scrollt automatisch ans Ende (Chat), wo Streamlit das kann."""
-    if bottom:
-        try:
-            return st.container(height=height, border=True, autoscroll=True)
-        except TypeError:
-            pass
-    return st.container(height=height, border=True)
-
-
 def _reset_later(key: str):
-    """Einmal-Schalter (z. B. 'Analysen neu erstellen') beim nächsten Neuaufbau wieder ausschalten, damit er nicht
+    """Einmal-Schalter (z. B. 'Vorhandene Screenshots neu erzeugen') beim nächsten Neuaufbau wieder ausschalten, damit er nicht
     unbemerkt für alle weiteren Aktionen aktiv bleibt."""
     st.session_state[f"_reset::{key}"] = True
 
@@ -362,7 +350,7 @@ def _toast(msg: str, icon: str = "✅"):
 
 
 # ==========================================================================
-# Callbacks: Galerie, Prompt-Referenzen, Chat
+# Callbacks: Galerie, Screenshots
 # ==========================================================================
 def manual_cb(path: str, action: str):
     """👍 / 👎 / ⭐ unter einem Medium: Markierung speichern (markierungen.json im Ordner)."""
@@ -401,93 +389,12 @@ def shot_select_cb(mode: str):
     st.session_state.shot_sel = list(dict.fromkeys(list(st.session_state.shot_sel) + vids))
 
 
-def is_ref(path: str) -> bool:
-    return any(r["path"] == path for r in st.session_state.p_refs)
-
-
-def toggle_ref(path: str, key: str):
-    """Haken '🎬 Für Prompt' (Galerie) oder bei einem Screenshot (H3-Prompt) gesetzt/entfernt."""
-    refs = [r for r in st.session_state.p_refs if r["path"] != path]
-    if st.session_state.get(key):
-        refs.append({"path": path, "kind": core.media_kind(path)})
-    st.session_state.p_refs = refs
-
-
-def ref_move(i: int, d: int):
-    refs = list(st.session_state.p_refs)
-    j = i + d
-    if 0 <= j < len(refs):
-        refs[i], refs[j] = refs[j], refs[i]
-        st.session_state.p_refs = refs
-
-
-def ref_remove(i: int):
-    refs = list(st.session_state.p_refs)
-    if 0 <= i < len(refs):
-        refs.pop(i)
-        st.session_state.p_refs = refs
-
-
-def ref_clear():
-    st.session_state.p_refs = []
-
-
-def ana_edit(path: str, role: str, model: str, key: str):
-    """Analyse von Hand geändert: so speichern, dass sie beim Prompt verwendet wird."""
-    core.set_analysis(path, role, model, st.session_state.get(key, ""))
-
-
-def _ana_key(path: str, role: str, model: str) -> str:
-    return f"pana::{path}::{role}::{model}"
-
-
-def toggle_chat(path: str, *_old):
-    """Knopf '💬 Für Chat' unter einem Bild: in den Chat nehmen bzw. wieder herausnehmen.
-    (*_old: verträgt auch noch den Aufruf des früheren Hakens, falls nach einem Update die alte Seite offen war.)"""
-    imgs = list(st.session_state.chat_imgs)
-    if path in imgs:
-        imgs.remove(path)
-    elif len(imgs) < core.CHAT_MAX_IMAGES:
-        imgs.append(path)
-    else:
-        _toast(f"Höchstens {core.CHAT_MAX_IMAGES} Bilder im Chat.", "⚠️")
-    st.session_state.chat_imgs = imgs
-
-
-def chat_remove_cb(path: str):
-    st.session_state.chat_imgs = [p for p in st.session_state.chat_imgs if p != path]
-
-
-def chat_reset_cb(images: bool):
-    """Neues Gespräch (Verlauf und Gedächtnis leeren); mit images=True auch die Bilder entfernen."""
-    st.session_state.chat_hist = []
-    st.session_state.chat_mem = {"summary": "", "upto": 0}
-    st.session_state.chat_err = ""
-    st.session_state.pop("chat_id", None)
-    if images:
-        st.session_state.chat_imgs = []
-
-
-def chat_ana_edit(path: str, model: str, key: str):
-    core.chat_set_analysis(path, model, st.session_state.get(key, ""))
-
-
-def _chat_ana_key(path: str, model: str) -> str:
-    return f"cana::{path}::{model}"
-
-
-def ai_test_cb(backend: str, host: str, key: str):
-    ok, msg, names = core.ai_test_connection(backend, host, key)
-    st.session_state.ai_models = names
-    st.session_state.ai_test_msg = (ok, msg)
-
-
 # ==========================================================================
 # Galerie
 # ==========================================================================
 class Gallery:
     """Raster aus Videos/Bildern. record=True: neue Galerie eines Downloads (Einträge werden gemerkt).
-    marks=True: Knöpfe 👍 👎 ⭐ und Auswahl für Screenshots / Prompt / Chat. show_max: höchstens so viele
+    marks=True: Knöpfe 👍 👎 ⭐ und Auswahl für Screenshots. show_max: höchstens so viele
     anzeigen (beim Download), der Rest wird nur gezählt und erscheint danach auf den Seiten."""
 
     def __init__(self, container, cols: int, record: bool = True, marks: bool = False, show_max: int | None = None):
@@ -524,17 +431,6 @@ class Gallery:
                     st.session_state[_k] = path in st.session_state.shot_sel
                     st.checkbox("📸 Screenshots", key=_k, on_change=toggle_shot_sel, args=(path,),
                                 help="Video für '🗂 Medien → Screenshots aus Videos' auswählen.")
-                _pk = f"pref::{path}"
-                st.session_state[_pk] = is_ref(path)
-                st.checkbox("🎬 Für Prompt", key=_pk, on_change=toggle_ref, args=(path, _pk),
-                            help="Als Referenz für '🤖 KI → H3-Prompt' verwenden (Reihenfolge = Reihenfolge der "
-                                 "Haken).")
-                if core.media_kind(path) == "image":
-                    _on = path in st.session_state.chat_imgs
-                    st.button("✅ Im Chat" if _on else "💬 Für Chat", key=f"chatbtn::{path}", on_click=toggle_chat,
-                              args=(path,), type="primary" if _on else "secondary", width="stretch",
-                              help="Nur diese Bilder verwendet der Reiter '💬 Chat'. Nochmal klicken nimmt "
-                                   "das Bild wieder heraus.")
             name = Path(path).name
             st.caption(name if len(name) <= 38 else name[:35] + "…")
         self.count += 1
@@ -622,13 +518,6 @@ st.session_state.setdefault("media_src", [])       # Ordner, aus denen geladen w
 st.session_state.setdefault("media_marked_only", False)
 st.session_state.setdefault("incl_sub", False)
 st.session_state.setdefault("shot_sel", [])         # für Screenshots angehakte Videos (Pfade)
-st.session_state.setdefault("ai_models", [])        # Ergebnis des letzten Verbindungstests
-st.session_state.setdefault("h3_err", "")
-st.session_state.setdefault("p_refs", [])           # Referenzen für den H3-Prompt: {"path", "kind"} in Reihenfolge
-st.session_state.setdefault("chat_imgs", [])        # Bilder für den Chat, in Reihenfolge
-st.session_state.setdefault("chat_hist", [])        # Gesprächsverlauf: {"role": "user"|"assistant", "content"}
-st.session_state.setdefault("chat_mem", {"summary": "", "upto": 0})  # Gedächtnis: Zusammenfassung älterer Nachrichten
-st.session_state.setdefault("chat_err", "")
 
 
 def refresh_media():
@@ -798,8 +687,7 @@ _hd1.markdown(
     f"<div class='tt-head'><span class='tt-title'>TikTok Downloader</span>"
     f"<span class='tt-ver'>Version {core.VERSION}</span></div>"
     "<div class='tt-flow'><span>⬇ Download</span><span>🗂 Medien laden</span>"
-    "<span>👍 👎 ⭐ markieren</span><span>📸 Screenshots</span><span>🤖 KI: H3-Prompt</span>"
-    "<span>💬 Chat</span></div>",
+    "<span>👍 👎 ⭐ markieren</span><span>📸 Screenshots</span></div>",
     unsafe_allow_html=True)
 with _hd2.popover("⚙ Ansicht", width="stretch"):
     col_pct = st.slider(
@@ -808,7 +696,7 @@ with _hd2.popover("⚙ Ansicht", width="stretch"):
     )
     gallery_h = st.slider(
         "↕ Höhe der Galerie (px)", 400, 2000, int(SAVED.get("gallery_h", 1000)), step=50,
-        help="Galerie und Chat rechts bekommen eine eigene Scrollleiste und scrollen getrennt von der Seite. "
+        help="Die Galerie rechts bekommt eine eigene Scrollleiste und scrollt getrennt von der Seite. "
              "Wird gespeichert.",
     )
 persist(col_pct=col_pct, gallery_h=gallery_h)
@@ -830,9 +718,9 @@ limit_other = int(SAVED.get("limit_other", 50))
 # ==========================================================================
 with col_left:
     stop = st.button("⏹ Stop", width="stretch",
-                     help="Bricht den laufenden Download (oder die laufende KI-Anfrage) ab.")
+                     help="Bricht den laufenden Download ab.")
     progress_area = st.container()
-    tab_dl, tab_media, tab_ai = _tabs(["⬇ Download", "🗂 Medien", "🤖 KI"], key="left_tab")
+    tab_dl, tab_media = _tabs(["⬇ Download", "🗂 Medien"], key="left_tab")
 
     # ======================================================================
     # Reiter: Download
@@ -1241,234 +1129,6 @@ with col_left:
                     _d2.download_button("⬇ Alles (.json)", json.dumps(_hits, ensure_ascii=False, indent=1),
                                         "metadaten.json", width="stretch", key="meta_json")
 
-    # ======================================================================
-    # Reiter: KI
-    # ======================================================================
-    with tab_ai:
-        # ---- KI-Server & Modell ----
-        with st.expander("🔌 KI-Server & Modell", expanded=not SAVED.get("ai_model")):
-            _bk = list(core.AI_BACKENDS)
-            _sb = SAVED.get("ai_backend", _bk[0])
-            ai_backend = st.selectbox(
-                "Anbindung", _bk, index=_bk.index(_sb) if _sb in _bk else 0, key="ai_backend_sel",
-                help="Lokaler Ollama- oder LM-Studio-Server, oder ein Dienst mit API-Key (OpenAI-kompatibel, "
-                     "Adresse frei änderbar).")
-            _bi = _bk.index(ai_backend)
-            _bcfg = core.AI_BACKENDS[ai_backend]
-            ai_host = st.text_input("Adresse", value=SAVED.get(f"ai_host::{ai_backend}", _bcfg["host"]),
-                                    key=f"ai_host_in_{_bi}",
-                                    help="Ollama: http://localhost:11434 · LM Studio: http://localhost:1234 · "
-                                         "OpenRouter: https://openrouter.ai/api/v1 · andere Dienste: Basisadresse "
-                                         "inkl. /v1")
-            ai_key = ""
-            if _bcfg["key"]:
-                ai_key = st.text_input("API-Key", value=SAVED.get(f"ai_key::{ai_backend}", SAVED.get("ai_key", "")),
-                                       type="password", key=f"ai_key_in_{_bi}",
-                                       help=("OpenRouter: Key unter openrouter.ai/keys erstellen. "
-                                             if ai_backend == core.OPENROUTER else "")
-                                       + "Wird im Klartext in settings.json gespeichert (wie der Gelbooru-Key).")
-            st.button("🔌 Verbindung testen", on_click=ai_test_cb, args=(ai_backend, ai_host, ai_key),
-                      key="ai_test_btn", width="stretch",
-                      help="Fragt nur die Modellliste ab. Es werden keine Bilder oder Medien gesendet.")
-            _tm = st.session_state.get("ai_test_msg")
-            if _tm:
-                (st.success if _tm[0] else st.error)(_tm[1])
-            _models = st.session_state.ai_models
-            _sm = SAVED.get("ai_model", "")
-            if _models:
-                ai_model = st.selectbox("Modell", _models, index=_models.index(_sm) if _sm in _models else 0,
-                                        key="ai_model_sel")
-            else:
-                ai_model = st.text_input("Modell (nach dem Verbindungstest wählbar)", value=_sm, key="ai_model_in")
-            ai_ctx = st.number_input("Kontextlänge (Tokens)", 4096, 131072, int(SAVED.get("h3_ctx", 16384)),
-                                     step=4096, key="h3_ctx_in",
-                                     help="Gilt für H3-Prompt und Chat. Muss zum geladenen Modell passen (bei LM "
-                                          "Studio die dort eingestellte Länge).")
-            persist(ai_backend=ai_backend, **{f"ai_host::{ai_backend}": ai_host.strip()}, ai_model=ai_model.strip(),
-                    h3_ctx=int(ai_ctx), **({f"ai_key::{ai_backend}": ai_key.strip()} if _bcfg["key"] else {}))
-            _caps = core.model_caps(ai_model)
-            if _caps:
-                st.caption(f"Modell versteht: Bilder {'✅' if 'image' in _caps else '❌'} · ganze Videos "
-                           f"{'✅' if 'video' in _caps else '❌ (Videos werden als Einzelbilder analysiert)'}")
-            st.caption("Gesendet wird nur beim H3-Prompt (die dort gewählten Bilder/Videos) und im 💬 Chat "
-                       "(die dafür gewählten Bilder bzw. deren Analysen).")
-        _ai = {"backend": ai_backend, "host": ai_host, "key": ai_key, "model": ai_model, "ctx": int(ai_ctx)}
-        if not (ai_model or "").strip():
-            st.info("Zuerst oben unter '🔌 KI-Server & Modell' die Verbindung testen und ein Modell wählen.")
-
-        # ---- H3-Prompt (I2V / Ref2Video) ----
-        with st.expander("🎬 H3-Prompt (I2V / Ref2Video)", expanded=False):
-            st.caption("Das Modell analysiert zuerst jedes gewählte Bild und Video und schreibt dann daraus "
-                       "einen Prompt für MiniMax H3 (DaSiWa MiniMaxH3 Director), immer für 10 Sekunden. Das Modell "
-                       "muss Bilder verstehen können.")
-            _modes = {"I2V (Startbild → Video)": "i2v", "Ref2Video (Referenzen)": "ref"}
-            _sm6 = SAVED.get("h3_mode", "ref")
-            h3_mode = _modes[st.radio("Modus", list(_modes), horizontal=True, key="h3_mode_sel",
-                                      index=list(_modes.values()).index(_sm6) if _sm6 in _modes.values() else 1)]
-            persist(h3_mode=h3_mode)
-            h3_idea = st.text_area("Idee", value=SAVED.get("h3_idea", ""), height=120, key="h3_idea_in",
-                                   placeholder="z. B. Sie hält das Produkt in die Kamera, lächelt, dreht sich zur "
-                                               "Seite und zeigt auf das Logo. Helles Studio, ruhige Kamera.",
-                                   help="Darf auf Deutsch sein, der Prompt wird auf Englisch geschrieben.")
-            persist(h3_idea=h3_idea)
-
-            # Screenshots auswählen
-            _vids_shots = core.videos_with_shots(p for p in st.session_state.media_list
-                                                 if core.media_kind(p) == "video")
-            st.markdown("**Screenshots auswählen**")
-            if not _vids_shots:
-                st.caption("Noch keine Screenshots: unter '🗂 Medien → Screenshots aus Videos' erzeugen. Videos und "
-                           "Bilder hakst du in der Galerie mit '🎬 Für Prompt' an.")
-            else:
-                _pv = st.selectbox("Video", _vids_shots, key="h3_shot_video", format_func=lambda p: Path(p).name)
-                _shots = core.list_shots(_pv)
-                with st.container(height=260, border=True):
-                    for _r in range(0, len(_shots), 4):
-                        _cs = st.columns(4)
-                        for _c, _sp in zip(_cs, _shots[_r:_r + 4]):
-                            with _c:
-                                st.image(str(_sp), width="stretch")
-                                _sk = f"pshot::{_sp}"
-                                st.session_state[_sk] = is_ref(str(_sp))
-                                st.checkbox(_sp.stem.rsplit("_", 1)[-1], key=_sk, on_change=toggle_ref,
-                                            args=(str(_sp), _sk))
-
-            # Gewählte Referenzen: Reihenfolge, Rolle, Hinweis
-            _refs = st.session_state.p_refs
-            _pics = [r for r in _refs if r["kind"] == "image"]
-            _vds = [r for r in _refs if r["kind"] == "video"]
-            st.markdown(f"**Referenzen** ({len(_pics)} Bilder, {len(_vds)} Videos)")
-            if not _refs:
-                st.caption("Noch nichts gewählt.")
-            _pn = _vn = 0
-            for _i, _r in enumerate(_refs):
-                _isv = _r["kind"] == "video"
-                if _isv:
-                    _vn += 1
-                    _lab = f"<Video {_vn}>" if h3_mode == "ref" else f"Bewegungsvorlage {_vn}"
-                    _roles = list(core.H3_VID_ROLES)
-                else:
-                    _pn += 1
-                    _lab = (f"<Picture {_pn}>" if (h3_mode == "ref" or _pn == 1) else f"Zusatzbild {_pn - 1}")
-                    if h3_mode == "i2v" and _pn == 1:
-                        _lab += " = Startbild"
-                    _roles = list(core.H3_PIC_ROLES)
-                with st.container(border=True):
-                    _c1, _c2 = st.columns([1, 3])
-                    with _c1:
-                        if _isv:
-                            st.caption("🎬 Video")
-                        else:
-                            st.image(_r["path"], width="stretch")
-                    with _c2:
-                        st.markdown(f"**{_lab}** · {Path(_r['path']).name}")
-                        st.selectbox("Rolle", _roles, key=f"prole::{_r['path']}", label_visibility="collapsed")
-                        st.text_input("Hinweis", key=f"pnote::{_r['path']}", label_visibility="collapsed",
-                                      placeholder="Hinweis (optional), z. B. 'Logo genau übernehmen'")
-                        _b1, _b2, _b3 = st.columns(3)
-                        _b1.button("⬆", key=f"pup::{_i}", on_click=ref_move, args=(_i, -1), width="stretch")
-                        _b2.button("⬇", key=f"pdn::{_i}", on_click=ref_move, args=(_i, 1), width="stretch")
-                        _b3.button("✕", key=f"prm::{_i}", on_click=ref_remove, args=(_i,), width="stretch")
-                    _role = st.session_state.get(f"prole::{_r['path']}") or _roles[0]
-                    if h3_mode == "i2v" and not _isv and _pn == 1:
-                        _role = "Startbild (erstes Bild)"
-                    _ak = _ana_key(_r["path"], _role, ai_model)
-                    st.session_state.setdefault(_ak, core.get_analysis(_r["path"], _role, ai_model))
-                    st.text_area("Analyse", key=_ak, height=110, on_change=ana_edit,
-                                 args=(_r["path"], _role, ai_model, _ak),
-                                 placeholder="Noch nicht analysiert – '🔍 Material analysieren' oder direkt "
-                                             "'✨ Prompt erstellen'. Hier änderbar, Änderungen werden verwendet.")
-            if _refs:
-                st.button("Alle Referenzen entfernen", on_click=ref_clear, key="pclear", width="stretch")
-
-            st.markdown("**Optionen**")
-            _o1, _o2 = st.columns(2)
-            h3_shots = _o1.selectbox("Schnitte", ["Auto", "1", "2", "3", "4", "5"], key="h3_shots",
-                                     help="Auto: eine durchgehende Einstellung, außer die Idee verlangt Schnitte.")
-            h3_music = _o2.checkbox("Hintergrundmusik", value=bool(SAVED.get("h3_music", True)), key="h3_music")
-            _o3, _o4 = st.columns(2)
-            h3_dialog = _o3.checkbox("Gesprochener Text", value=bool(SAVED.get("h3_dialog", False)), key="h3_dialog",
-                                     help="Nur wenn die Idee den Text enthält, z. B. Sie sagt: \"Jetzt neu!\"")
-            h3_imgs = _o4.checkbox("Bilder mitsenden", value=bool(SAVED.get("h3_imgs", True)), key="h3_imgs",
-                                   help="Schickt die Bilder beim Schreiben zusätzlich zu den Analysen mit. Aus: das "
-                                        "Modell schreibt nur aus den Analysen (günstiger bei OpenRouter).")
-            persist(h3_music=h3_music, h3_dialog=h3_dialog, h3_imgs=h3_imgs)
-            for _e in core.h3_check(h3_mode, _pics, _vds):
-                st.warning(_e)
-
-            def _refs_payload():
-                out_p, out_v = [], []
-                for r in _pics + _vds:
-                    _ro = st.session_state.get(f"prole::{r['path']}") or (
-                        list(core.H3_VID_ROLES)[0] if r["kind"] == "video" else list(core.H3_PIC_ROLES)[0])
-                    if h3_mode == "i2v" and r is (_pics[0] if _pics else None):
-                        _ro = "Startbild (erstes Bild)"
-                    d = {"path": r["path"], "role": _ro, "note": st.session_state.get(f"pnote::{r['path']}", ""),
-                         "analysis": st.session_state.get(_ana_key(r["path"], _ro, ai_model), "")}
-                    (out_v if r["kind"] == "video" else out_p).append(d)
-                return out_p, out_v
-
-            _blocked = bool(core.h3_check(h3_mode, _pics, _vds))
-            _g1, _g2 = st.columns(2)
-            h3_ana = _g1.button("🔍 Material analysieren", width="stretch", key="h3_ana",
-                                disabled=not _refs, help="Lässt jedes gewählte Bild/Video einzeln vom Modell "
-                                "beschreiben. Bereits analysierte werden übersprungen.")
-            _apply_reset("h3_reana")
-            h3_reana = _g2.checkbox("Analysen neu erstellen", key="h3_reana",
-                                    help="Gilt für den nächsten Klick auf einen der beiden Knöpfe (wird danach wieder "
-                                         "ausgeschaltet): alle Referenzen werden neu analysiert.")
-            h3_go = st.button("✨ Prompt erstellen", type="primary", width="stretch", key="h3_go",
-                              disabled=_blocked or not h3_idea.strip(),
-                              help="Analysiert zuerst alles noch nicht Analysierte und schreibt dann den Prompt.")
-            if h3_ana or h3_go:
-                _P, _V = _refs_payload()
-                _bar = st.progress(0.0)
-                _prog = lambda f, t: core.set_progress(_bar, f, t)  # noqa: E731
-                st.session_state.h3_err = ""
-                try:
-                    if h3_ana or h3_reana:
-                        _all = _P + _V
-                        for _n, _r in enumerate(_all):
-                            _prog(_n / len(_all), f"Analysiere {_n + 1}/{len(_all)}: {Path(_r['path']).name}")
-                            if h3_reana or not _r["analysis"].strip():
-                                _r["analysis"], _ = core.analyze_reference(_r, _ai, force=h3_reana)
-                        _prog(1.0, "Analyse fertig")
-                    if h3_go:
-                        _res = core.build_h3_prompt(h3_mode, h3_idea, _P, _V, _ai, shots=h3_shots, music=h3_music,
-                                                    dialogue=h3_dialog, send_images=h3_imgs, progress=_prog)
-                        _res["file"] = str(core.save_h3_prompt(h3_mode, h3_idea, _res))
-                        _res["mode"] = h3_mode
-                        st.session_state.h3_result = _res
-                        st.session_state.pop("h3_out", None)
-                        st.session_state.h3_out_new = _res["prompt"]
-                except RuntimeError as e:
-                    st.session_state.h3_err = str(e)
-                if h3_reana:
-                    _reset_later("h3_reana")
-                # Analysefelder mit den neuen Ergebnissen füllen
-                for _r in _P + _V:
-                    st.session_state.pop(_ana_key(_r["path"], _r["role"], ai_model), None)
-                st.rerun()
-            if st.session_state.h3_err:
-                st.error(st.session_state.h3_err)
-            _res = st.session_state.get("h3_result")
-            if _res:
-                st.markdown("**Ergebnis**")
-                if "h3_out_new" in st.session_state:
-                    st.session_state.h3_out = st.session_state.pop("h3_out_new")
-                st.text_area("Prompt", key="h3_out", height=360,
-                             help="Kann hier noch bearbeitet werden. Gespeichert ist die Fassung des Modells.")
-                for _w in _res["warnings"]:
-                    st.warning(_w)
-                st.download_button("⬇ Prompt als .txt", st.session_state.get("h3_out", _res["prompt"]),
-                                   file_name=Path(_res["file"]).name, width="stretch", key="h3_dl")
-                st.caption("Gespeichert: " + rel(_res["file"]) + " (dazu eine Datei mit der Referenz-Reihenfolge)")
-                _how = ", ".join(f"{Path(a['path']).name}: {a['how']}" for a in _res.get("analyses", []))
-                if _how:
-                    st.caption("Analysiert: " + _how)
-                st.markdown("**In dieser Reihenfolge in DaSiWa laden:**")
-                st.markdown("\n".join(f"- `{_l}` {Path(_p).name}" for _l, _p in _res["refs"]))
-
 # Meldung zum Laden von Material (das Laden selbst passiert im Callback load_cb)
 _lm = st.session_state.pop("load_msg", None)
 if _lm:
@@ -1498,311 +1158,10 @@ if _redo:
 
 
 # ==========================================================================
-# Rechte Spalte: Galerie und Chat
+# Rechte Spalte: Galerie
 # ==========================================================================
-def chat_mode_cb():
-    """Wechsel Assistent <-> Persona: neues Gespräch beginnen (der alte Verlauf passt nicht zur neuen Rolle)."""
-    if st.session_state.chat_hist:
-        chat_reset_cb(False)
-        st.session_state.chat_msg = "Modus gewechselt – neues Gespräch begonnen (das alte ist unter chats/ gespeichert)."
-    persist(chat_mode=st.session_state.get("chat_mode_sel", "bot"))
-
-
-def persona_save_cb():
-    persist(persona={"name": st.session_state.get("persona_name", "").strip(),
-                     "age": int(st.session_state.get("persona_age", 25)),
-                     "style": st.session_state.get("persona_style", core.PERSONA_STYLES[0]),
-                     "about": st.session_state.get("persona_about", "").strip()})
-
-
-def persona_video_opts() -> dict:
-    return {"on": bool(st.session_state.get("persona_vid_on", True)),
-            "speak": bool(st.session_state.get("persona_vid_speak", True)),
-            "music": bool(st.session_state.get("persona_vid_music", False))}
-
-
-def persona_video_save_cb():
-    persist(persona_video=persona_video_opts())
-
-
-def video_to_h3_cb(idx: int):
-    """'In H3-Prompt öffnen': den Video-Prompt einer Chat-Nachricht im Bereich 🤖 KI → H3-Prompt zeigen."""
-    hist = st.session_state.chat_hist
-    if 0 <= idx < len(hist) and hist[idx].get("video"):
-        v = hist[idx]["video"]
-        st.session_state.h3_result = {"prompt": v["prompt"], "warnings": v.get("warnings", []),
-                                      "refs": v.get("refs", []), "file": v.get("file", ""),
-                                      "analyses": [], "mode": "ref"}
-        st.session_state.pop("h3_out", None)
-        st.session_state.h3_out_new = v["prompt"]
-        _toast("Im Reiter '🤖 KI → H3-Prompt' unter 'Ergebnis' geöffnet.", "🎬")
-
-
-def render_video_card(v: dict, idx: int):
-    """Video aus dem Persona-Chat: Szene, Referenzen in DaSiWa-Reihenfolge, Prompt zum Kopieren."""
-    with st.container(border=True):
-        st.markdown(f"🎬 **Video:** {v.get('scene', '')}")
-        refs = v.get("refs", [])
-        if refs:
-            _cols = st.columns(max(4, len(refs)))
-            for _c, (lab, pth) in zip(_cols, refs):
-                with _c:
-                    if Path(pth).is_file():
-                        st.image(pth, width="stretch")
-                    st.caption(f"`{lab}`")
-        with st.expander("H3-Prompt (Ref2Video) anzeigen & kopieren", expanded=False):
-            st.code(v.get("prompt", ""), language=None, wrap_lines=True)
-            st.caption("In DaSiWa (MiniMaxH3 Director, Ref2Video) die Bilder in der Reihenfolge oben laden, dann "
-                       "diesen Prompt einfügen. Kopieren: Symbol oben rechts im Feld.")
-        for w in v.get("warnings", [])[:4]:
-            st.caption(f"⚠️ {w}")
-        _a, _b = st.columns(2)
-        _a.download_button("⬇ Prompt (.txt)", v.get("prompt", ""), key=f"vid_dl::{idx}",
-                           file_name=Path(v.get("file") or "video_prompt.txt").name, width="stretch")
-        _b.button("➡ In H3-Prompt öffnen", key=f"vid_h3::{idx}", on_click=video_to_h3_cb, args=(idx,),
-                  width="stretch", help="Zeigt den Prompt im Reiter '🤖 KI → H3-Prompt' zum Bearbeiten.")
-        if v.get("file"):
-            st.caption(f"Gespeichert: {rel(v['file'])} (+ Referenz-Reihenfolge)")
-
-
-def current_persona() -> dict:
-    return {"name": st.session_state.get("persona_name", "").strip(),
-            "age": int(st.session_state.get("persona_age", 25)),
-            "style": st.session_state.get("persona_style", core.PERSONA_STYLES[0]),
-            "about": st.session_state.get("persona_about", "").strip()}
-
-
-def render_persona(ci: list, ana: dict) -> tuple[dict, bool]:
-    """Persona-Eingabe. Rückgabe: (Persona, Vorschlag angefordert)."""
-    _sp = SAVED.get("persona") if isinstance(SAVED.get("persona"), dict) else {}
-    st.session_state.setdefault("persona_name", _sp.get("name", ""))
-    # age_verfy: gespeichertes Alter nie unter dem Mindestalter übernehmen
-    st.session_state.setdefault("persona_age", max(core.PERSONA_MIN_AGE, int(_sp.get("age") or 25)))
-    st.session_state.setdefault("persona_style", _sp.get("style") if _sp.get("style") in core.PERSONA_STYLES
-                                else core.PERSONA_STYLES[0])
-    st.session_state.setdefault("persona_about", _sp.get("about", ""))
-    if "persona_about_new" in st.session_state:  # Vorschlag des Modells übernehmen (vor dem Anlegen des Felds)
-        st.session_state.persona_about = st.session_state.pop("persona_about_new")
-        persona_save_cb()
-    p = current_persona()
-    with st.expander(f"🎭 Persona: {p['name'] or '(noch ohne Namen)'}, {p['age']}", expanded=not p["name"]):
-        st.caption("Eine erfundene Person, die hinter den Bildern steht: Die analysierten Bilder gelten als ihre "
-                   "eigenen Fotos (Aussehen, Outfits, Orte). Sie schreibt in der Ich-Form mit dir wie in einem "
-                   "Chat. Änderungen gelten ab der nächsten Nachricht.")
-        _p1, _p2 = st.columns([3, 1])
-        _p1.text_input("Name", key="persona_name", placeholder="z. B. Justin", on_change=persona_save_cb)
-        # age_verfy: Eingabe erlaubt nur 18 bis 99
-        _p2.number_input("Alter", core.PERSONA_MIN_AGE, 99, key="persona_age", on_change=persona_save_cb,
-                         help=f"Personas sind immer erwachsen (mindestens {core.PERSONA_MIN_AGE}).")
-        st.selectbox("Schreibstil", core.PERSONA_STYLES, key="persona_style", on_change=persona_save_cb)
-        st.text_area("Wer ist die Person? (Beruf, Region, Hobbys, Charakter, Art zu reden …)", key="persona_about",
-                     height=130, on_change=persona_save_cb,
-                     placeholder="z. B. Fitnesstrainer aus Norddeutschland, liebt Surfen und Kaffee, offen, etwas "
-                                 "selbstironisch, schreibt kurz und mit Emojis.")
-        sug = st.button("🪄 Passend zu den Bildern vorschlagen", key="persona_suggest", width="stretch",
-                        disabled=not ci,
-                        help="Das Modell entwirft Beruf, Hobbys und Charakter passend zu den analysierten Bildern "
-                             "(Name, Alter und deine Notizen werden berücksichtigt). Ersetzt den Text oben.")
-        st.markdown("**🎬 Videos von der Persona**")
-        _sv = SAVED.get("persona_video") if isinstance(SAVED.get("persona_video"), dict) else {}
-        st.session_state.setdefault("persona_vid_on", bool(_sv.get("on", True)))
-        st.session_state.setdefault("persona_vid_speak", bool(_sv.get("speak", True)))
-        st.session_state.setdefault("persona_vid_music", bool(_sv.get("music", False)))
-        st.checkbox("Video-Wünsche erkennen und als H3-Ref2Video-Prompt erstellen", key="persona_vid_on",
-                    on_change=persona_video_save_cb,
-                    help="Bittest du die Persona um ein Video von ihr ('schick mir mal das Video vom "
-                         "Einkaufszentrum'), antwortet sie wie beim Verschicken, und darunter erscheint ein fertiger "
-                         "H3-Prompt mit ihren Fotos als Referenz. Nutzt das Modell aus '🤖 KI'.")
-        _v1, _v2 = st.columns(2)
-        _v1.checkbox("Spricht in die Kamera", key="persona_vid_speak", on_change=persona_video_save_cb,
-                     disabled=not st.session_state.persona_vid_on)
-        _v2.checkbox("Hintergrundmusik", key="persona_vid_music", on_change=persona_video_save_cb,
-                     disabled=not st.session_state.persona_vid_on)
-        if not p["name"]:
-            st.warning("Bitte einen Namen eintragen – ohne Namen kann die Persona nicht schreiben.")
-    return current_persona(), sug
-
-
-def render_chat():
-    """Reiter '💬 Chat': mit dem Modell über die Person sprechen – oder mit der erfundenen Persona selbst."""
-    _ai8 = _ai
-    _cm = st.session_state.pop("chat_msg", None)
-    if _cm:
-        st.info(_cm)
-    _ci = [p for p in st.session_state.chat_imgs if Path(p).is_file()]
-    st.session_state.chat_imgs = _ci
-
-    _modes = {"🤖 Assistent (spricht über die Person)": "bot", "🎭 Persona (die Person selbst, erfunden)": "persona"}
-    st.session_state.setdefault("chat_mode_sel", SAVED.get("chat_mode", "bot") if SAVED.get("chat_mode") in
-                                ("bot", "persona") else "bot")
-    st.radio("Mit wem schreibst du?", list(_modes.values()), key="chat_mode_sel", horizontal=True,
-             format_func=lambda v: {k2: k1 for k1, k2 in _modes.items()}[v], on_change=chat_mode_cb)
-    is_persona = st.session_state.chat_mode_sel == "persona"
-
-    if not _ci:
-        st.info("Klicke in der Galerie unter den Bildern auf '💬 Für Chat' (Screenshots: unter '🗂 Medien' den "
-                "📸-Ordner laden). Nur diese Bilder verwendet der Chat; jedes wird einmal analysiert.")
-    _ana8 = {}
-    for _p in _ci:
-        _ak = _chat_ana_key(_p, ai_model)
-        st.session_state.setdefault(_ak, core.chat_get_analysis(_p, ai_model))
-        _ana8[_p] = st.session_state.get(_ak, "")
-    _n_missing = sum(1 for _p in _ci if not _ana8[_p].strip())
-
-    persona, persona_sug = (render_persona(_ci, _ana8) if is_persona else (None, False))
-    # age_verfy: Persona-Chat (und damit Video-Prompts) nur mit gültiger, erwachsener Persona
-    can_chat = bool(_ci) and (not is_persona or core.persona_ok(persona))
-
-    chat_ana = False
-    _apply_reset("chat_reana")
-    chat_reana = bool(st.session_state.get("chat_reana", False))
-    chat_imgs_send = bool(SAVED.get("chat_send_imgs", False))
-    if _ci:
-        with st.expander(f"🖼 Bilder im Chat ({len(_ci)}) & Analysen"
-                         + (f" – {_n_missing} noch nicht analysiert" if _n_missing else ""), expanded=False):
-            with st.container(height=320, border=False):
-                for _i, _p in enumerate(_ci, start=1):
-                    _c1, _c2 = st.columns([1, 4])
-                    with _c1:
-                        st.image(_p, width="stretch")
-                        st.button("✕", key=f"chat_rm::{_p}", on_click=chat_remove_cb, args=(_p,),
-                                  width="stretch", help="Aus dem Chat nehmen")
-                    with _c2:
-                        _ak = _chat_ana_key(_p, ai_model)
-                        st.text_area(f"Bild {_i} · {Path(_p).name}", key=_ak, height=110, on_change=chat_ana_edit,
-                                     args=(_p, ai_model, _ak),
-                                     placeholder="Noch nicht analysiert – passiert automatisch bei der ersten "
-                                                 "Nachricht oder mit '🔍 Bilder analysieren'. Hier änderbar.")
-            _e1, _e2, _e3 = st.columns(3)
-            chat_ana = _e1.button(f"🔍 Bilder analysieren ({_n_missing} offen)", width="stretch",
-                                  key="chat_ana")
-            chat_reana = _e2.checkbox("Analysen neu erstellen", key="chat_reana",
-                                      help="Gilt nur für die nächste Aktion (wird danach wieder ausgeschaltet).")
-            chat_imgs_send = _e3.checkbox("Bilder mitsenden", value=bool(SAVED.get("chat_send_imgs", False)),
-                                          key="chat_send_imgs",
-                                          help="Schickt die Bilder bei jeder Frage mit (genauer, aber langsamer und "
-                                               "bei OpenRouter teurer). Aus: das Modell kennt die Bilder nur über "
-                                               "die Analysen.")
-            persist(chat_send_imgs=chat_imgs_send)
-
-    _hist = st.session_state.chat_hist
-    _mem = st.session_state.chat_mem
-    _bot_avatar = "🎭" if is_persona else "assistant"
-    with _scroll_box(max(380, int(gallery_h * 0.62)), bottom=True):
-        if not _hist:
-            if is_persona:
-                st.caption(f"Noch keine Nachrichten. Schreib {persona['name'] or 'der Persona'} einfach – z. B. "
-                           "'Hey, wie war dein Wochenende?' · 'Wo wurde das Foto am Strand gemacht?' · 'Was machst "
-                           "du beruflich?'")
-            else:
-                st.caption("Noch keine Nachrichten. Beispiele: 'Beschreib mir die Person.' · 'Welches Outfit wirkt am "
-                           "besten?' · 'Was unterscheidet Bild 2 und Bild 5?' · 'Ich will sie für ein Strandvideo "
-                           "nutzen – welches Bild passt?'")
-        for _mi, _m in enumerate(_hist):
-            if _m["role"] == "user":
-                with st.chat_message("user"):
-                    st.markdown(_m["content"])
-            else:
-                with st.chat_message("assistant", avatar=_bot_avatar):
-                    st.markdown(_m["content"])
-                    if _m.get("video"):
-                        render_video_card(_m["video"], _mi)
-                    if _m.get("video_err"):
-                        st.caption(f"⚠️ Video-Prompt nicht erstellt: {_m['video_err']}")
-    if _mem.get("upto"):
-        with st.expander(f"🧠 Gedächtnis: {_mem['upto']} ältere Nachrichten zusammengefasst", expanded=False):
-            st.caption(f"Die letzten {core.CHAT_WINDOW} Nachrichten gehen wörtlich mit, ältere als diese "
-                       "Zusammenfassung.")
-            st.markdown(_mem.get("summary") or "_(leer)_")
-    if st.session_state.get("chat_retry"):  # nicht gesendete Nachricht zurück ins Eingabefeld
-        st.session_state["chat_in"] = st.session_state.pop("chat_retry")
-        st.caption("⚠️ Nicht gesendet – die Nachricht steht wieder im Eingabefeld.")
-    with st.form("chat_form", clear_on_submit=True, border=False):
-        _txt = st.text_area("Nachricht", key="chat_in", height=90, label_visibility="collapsed",
-                            placeholder=(f"Schreib {persona['name']} etwas …" if is_persona and persona["name"]
-                                         else "Schreib etwas über die Person …"))
-        chat_vid = False
-        if is_persona:
-            _s1, _s2 = st.columns([3, 2])
-            chat_send = _s1.form_submit_button("💬 Senden", type="primary", width="stretch", disabled=not can_chat)
-            chat_vid = _s2.form_submit_button("🎬 Video wünschen", width="stretch",
-                                              disabled=not can_chat or not persona_video_opts()["on"],
-                                              help="Schickt deine Nachricht (oder ohne Text: 'Schick mir mal ein "
-                                                   "Video von dir') – die Persona schickt ein Video, dazu entsteht "
-                                                   "der H3-Prompt. Tipp: Ort/Situation dazuschreiben.")
-            chat_op = False
-        else:
-            _s1, _s2 = st.columns([3, 2])
-            chat_send = _s1.form_submit_button("💬 Senden", type="primary", width="stretch", disabled=not can_chat)
-            chat_op = _s2.form_submit_button("🤔 Deine Meinung?", width="stretch", disabled=not can_chat,
-                                             help="Fragt den Bot nach seiner ehrlichen Meinung zur Person.")
-    if chat_op:
-        _txt, chat_send = (_txt.strip() + "\n\n" if _txt.strip() else "") + core.CHAT_OPINION_ASK, True
-    if chat_vid:
-        _txt, chat_send = (_txt.strip() or "Schick mir mal ein Video von dir 😊"), True
-    if (chat_send and _txt.strip()) or chat_ana or persona_sug:
-        _bar8 = st.progress(0.0)
-        st.session_state.chat_err = ""
-        try:
-            _todo = [p for p in _ci if chat_reana or not _ana8[p].strip()]
-            for _n, _p in enumerate(_todo):
-                core.set_progress(_bar8, _n / len(_todo), f"Analysiere {_n + 1}/{len(_todo)}: {Path(_p).name}")
-                _ana8[_p], _ = core.chat_analyze(_p, _ai8, force=chat_reana)
-                st.session_state.pop(_chat_ana_key(_p, ai_model), None)
-            if chat_reana:
-                _reset_later("chat_reana")
-            if persona_sug:
-                core.set_progress(_bar8, 0.95, "Entwerfe Persona …")
-                st.session_state.persona_about_new = core.persona_suggest(_ci, _ana8, persona, _ai8)
-            elif chat_send and _txt.strip():
-                core.set_progress(_bar8, 0.95, "Warte auf Antwort …")
-                _hist.append({"role": "user", "content": _txt.strip()})
-                _vopt = persona_video_opts()
-                _videos = is_persona and _vopt["on"]
-                try:
-                    _ans = core.chat_reply(_ci, _ana8, _hist, _ai8, send_images=chat_imgs_send, memory=_mem,
-                                           persona=persona if is_persona else None, videos=_videos)
-                except RuntimeError:
-                    _hist.pop()  # Frage nicht verlieren: zurück ins Eingabefeld
-                    st.session_state.chat_retry = _txt.strip()
-                    raise
-                _ans, _vreq = core.parse_video_request(_ans)
-                _msg = {"role": "assistant", "content": _ans or "🎬"}
-                if _vreq and _videos:
-                    core.set_progress(_bar8, 0.97, f"Erstelle Video-Prompt: {_vreq['scene'][:60]} …")
-                    try:
-                        _v = core.persona_video_prompt(persona, _vreq, _ci, _ana8, _txt.strip(), _ai8,
-                                                       speak=_vopt["speak"], music=_vopt["music"],
-                                                       send_images=bool(SAVED.get("h3_imgs", True)))
-                        _msg["video"] = {k: _v[k] for k in ("scene", "prompt", "refs", "file", "warnings", "fotos")}
-                    except RuntimeError as _ve:
-                        _msg["video"] = None
-                        _msg["video_err"] = str(_ve)[:300]
-                _hist.append(_msg)
-                st.session_state.chat_hist = _hist
-                _cid = st.session_state.setdefault("chat_id", core.datetime.now().strftime("%Y-%m-%d_%H-%M-%S"))
-                core.save_chat(_cid, _ci, _ana8, _hist, persona if is_persona else None)
-        except RuntimeError as e:
-            st.session_state.chat_err = str(e)
-        st.rerun()
-    if st.session_state.chat_err:
-        st.error(st.session_state.chat_err)
-    _f1, _f2, _f3 = st.columns(3)
-    _f1.button("🆕 Neues Gespräch", on_click=chat_reset_cb, args=(False,), key="chat_new",
-               width="stretch", help="Verlauf und Gedächtnis leeren, Bilder, Analysen und Persona bleiben.")
-    _f2.button("🧹 Alles leeren", on_click=chat_reset_cb, args=(True,), key="chat_clear",
-               width="stretch", help="Verlauf und Bilder leeren (gespeicherte Analysen und Persona bleiben).")
-    _f3.download_button("⬇ Gespräch (.txt)",
-                        core.chat_transcript(_ci, _ana8, _hist, persona if is_persona else None), key="chat_dl",
-                        file_name=f"chat_{st.session_state.get('chat_id', 'neu')}.txt",
-                        width="stretch", disabled=not _hist)
-    if st.session_state.get("chat_id"):
-        st.caption(f"Gespeichert: {rel(core.CHAT_DIR / ('chat_' + st.session_state.chat_id + '.txt'))}")
-
-
 with col_right:
-    tab_gal, tab_chat = _tabs(["🖼 Galerie", "💬 Chat"], key="right_tab")
-    with tab_gal:
+    with st.container():
         pre_posts = st.session_state.get("gb_pre_posts", []) if source == "Gelbooru" else []
         if pre_posts:
             _gen = st.session_state.get("gb_pre_gen", 0)
@@ -1865,8 +1224,6 @@ with col_right:
             st.session_state.media_shown = None
         nav_top = st.container()                                # Blättern (wird unten gefüllt)
         gallery_area = st.container(height=gallery_h, border=True)  # eigener Scrollbereich
-    with tab_chat:
-        render_chat()
 
 
 def show_media():
